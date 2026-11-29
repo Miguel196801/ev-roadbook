@@ -200,6 +200,7 @@ AUTO_LEAPMOTOR_B10_LR = "🚙 Leapmotor B10 Long Range (67.1 kWh netti • 168 k
 AUTO_LEAPMOTOR_B10_LR_COMP = "🚙 Leapmotor B10 Long Range (67.1 kWh • 168 kW)"
 AUTO_LEAPMOTOR_C10_REST = "🚙 Leapmotor C10 Restyling (81.9 kWh • 800V)"
 AUTO_SKODA_ELROQ_85 = "🚙 Škoda Elroq 85 (77 kWh netti • 175 kW)"
+AUTO_SKODA_PEAQ_90 = "🚙 Škoda Peaq 90 (86 kWh netti • 200 kW)"
 AUTO_VW_ID3_PRO = "🚙 Volkswagen ID.3 Pro (58 kWh netti • 125 kW)"
 AUTO_PERSONALIZZATA = "⚙️ Altra Auto (Personalizzata)"
 
@@ -217,6 +218,7 @@ AUTO_OPZIONI = [
     AUTO_LEAPMOTOR_B10_LR,
     AUTO_LEAPMOTOR_C10_REST,
     AUTO_SKODA_ELROQ_85,
+    AUTO_SKODA_PEAQ_90,
     AUTO_VW_ID3_PRO,
     AUTO_PERSONALIZZATA,
 ]
@@ -233,8 +235,45 @@ STILI_GUIDA = {
     "⚡ Guida Brillante / Piede Pesante": {"autostrada": 1.20, "statale": 1.12},
 }
 
+OPZIONE_CARTA_UTA = "💳 Carta Aziendale UTA e+ (copertura >95% rete IT)"
+KEYWORDS_RETI_UTA = (
+    "free to x",
+    "freetox",
+    "free-to-x",
+    "ewiva",
+    "ionity",
+    "enel",
+    "plenitude",
+    "be charge",
+    "becharge",
+    "a2a",
+    "neogy",
+    "duferco",
+    "electrip",
+    "tesla",
+    "supercharger",
+    "iplanet",
+    "acea",
+    "hera",
+    "powy",
+    "repower",
+    "autobrennero",
+    "a22",
+)
+NOTA_CARTA_UTA_UI = (
+    "💳 Carta UTA e+ attiva: valida su oltre 80.000 punti di ricarica in Italia "
+    "(Free To X, Ewiva, Ionity, Enel X, Be Charge, A2A, Neogy, Supercharger)."
+)
+NOTA_COSTI_CARTA_UTA = "Ricariche coperte da Carta Aziendale UTA e+ (0,00 € a carico dipendente)"
+AVVISO_NON_UTA = (
+    "⚠️ Attenzione: questa colonnina non risulta convenzionata con la Carta Aziendale UTA e+ "
+    "(ricarica eventualmente a carico personale). Se preferisci usare solo colonnine convenzionate UTA, "
+    "consulta la SOLUZIONE B qui sotto."
+)
+
 OPERATORI_OPZIONI = [
     "🌐 Tutti gli operatori (Consigliato)",
+    OPZIONE_CARTA_UTA,
     "⚡ Atlante",
     "🔌 Be Charge / Plenitude",
     "🔌 Enel X",
@@ -248,6 +287,7 @@ OPERATORI_OPZIONI = [
 
 OPERATORI_ZONA_OPZIONI = [
     "🌐 Tutti gli operatori",
+    OPZIONE_CARTA_UTA,
     "⚡ Atlante",
     "🔌 Be Charge / Plenitude",
     "🔌 Enel X",
@@ -349,6 +389,7 @@ def opzioni_auto_per_utente(current_user):
             AUTO_LEAPMOTOR_C10_REST,
             AUTO_LEAPMOTOR_B10_LR_COMP,
             AUTO_SKODA_ELROQ_85,
+            AUTO_SKODA_PEAQ_90,
             AUTO_PERSONALIZZATA,
         ]
     if utente_low == "barbara":
@@ -1082,6 +1123,15 @@ def costruisci_profilo_auto(scelta_auto, custom_bat, custom_cons, custom_dc):
             "bat_kwh": 77.0,
             "cons_base": 17.8,
             "curva_dc": [(50, 165), (80, 115), (100, 55)],
+            "soc_veloce": 80,
+            "is_tesla_car": False,
+        }
+    if "Peaq 90" in scelta_auto:
+        return {
+            "nome": "Škoda Peaq 90 (86 kWh)",
+            "bat_kwh": 86.0,
+            "cons_base": 19.5,
+            "curva_dc": [(50, 190), (80, 130), (100, 60)],
             "soc_veloce": 80,
             "is_tesla_car": False,
         }
@@ -2018,6 +2068,16 @@ def match_operatore_kw(stazione, keywords):
     return any(kw in nome_low for kw in keywords)
 
 
+def stazione_convenzionata_uta(stazione):
+    """Restituisce True se la stazione appartiene a un operatore convenzionato con Carta Aziendale UTA e+."""
+    if not isinstance(stazione, dict):
+        return False
+    if bool(stazione.get("is_tesla")):
+        return True
+    nome_low = str(stazione.get("Stazione", "")).lower()
+    return any(kw in nome_low for kw in KEYWORDS_RETI_UTA)
+
+
 def conviene_sosta_unica_oltre_80(
     auto_cfg,
     stazione,
@@ -2287,6 +2347,7 @@ def simula_piano_viaggio(
     operatore_keywords=None,
     nome_operatore=None,
     colonnine_jolly_pool=None,
+    priorita_keywords=None,
 ):
     """
     Calcola un piano completo di soste garantendo:
@@ -2618,7 +2679,8 @@ def simula_piano_viaggio(
                     ),
                 }
 
-            # In modalità mista di salvataggio per operatore preferito, dà precedenza all'operatore scelto
+            # In modalità mista di salvataggio per operatore preferito, dà precedenza all'operatore scelto;
+            # con Carta Aziendale UTA e+ (priorita_keywords) privilegia le reti convenzionate senza escluderne alcuna
             valutazioni_attive = valutazioni
             if operatore_keywords:
                 val_op = [v for v in valutazioni if match_operatore_kw(v["stazione"], operatore_keywords)]
@@ -2629,6 +2691,10 @@ def simula_piano_viaggio(
                         f"ℹ️ Tratto scoperto da '{nome_operatore}': "
                         f"selezionata altra colonnina veloce per garantire il completamento del viaggio."
                     )
+            elif priorita_keywords:
+                val_prio = [v for v in valutazioni if match_operatore_kw(v["stazione"], priorita_keywords)]
+                if val_prio:
+                    valutazioni_attive = val_prio
 
             # Sfrutta l'autonomia fino alla finestra ideale attorno a p_target_col
             # (tra target_colonnina e target_colonnina + 12%; +22% per sosta pranzo)
@@ -2999,11 +3065,14 @@ def genera_soluzioni_confronto(
     p_colonnina=15,
     operatore_keywords=None,
     nome_operatore=None,
+    carta_uta_attiva=False,
 ):
     """
     Genera Soluzione A (Consigliata nel rispetto della rete e dell'operatore scelti) e Soluzione B (Alternativa).
     Se è scelto un operatore specifico ma la copertura non basta, emette un avviso chiaro e calcola
     una soluzione mista di salvataggio privilegiando l'operatore scelto fin dove possibile.
+    Con Carta Aziendale UTA e+ attiva, Soluzione A resta libera (più rapida/comoda) e, se contiene almeno
+    una sosta non convenzionata UTA, Soluzione B filtra rigorosamente solo colonnine convenzionate UTA.
     """
     def _sim(colonnine_pool, **extra_kwargs):
         return simula_piano_viaggio(
@@ -3096,8 +3165,30 @@ def genera_soluzioni_confronto(
     desc_b = "Alternativa — Solo Autostrada"
     usa_fuori_casello = sol_a["valido"] and any(not s["in_ads"] for s in sol_a["soste"])
 
+    # Con Carta Aziendale UTA e+ attiva: se la Soluzione A contiene almeno una sosta non convenzionata UTA,
+    # costruisce la Soluzione B filtrando rigorosamente solo gli operatori convenzionati UTA (costo 0,00 €)
+    ha_non_uta_in_a = (
+        carta_uta_attiva
+        and sol_a["valido"]
+        and any(not stazione_convenzionata_uta(s) for s in sol_a.get("soste", []))
+    )
+    if ha_non_uta_in_a:
+        pool_uta_primario = [c for c in pool_primario if stazione_convenzionata_uta(c)]
+        cand_uta = _sim(pool_uta_primario)
+        pool_rete_uta = rete_codice
+        if not cand_uta["valido"] and pool_primario is not all_ch:
+            pool_uta_tutte = [c for c in all_ch if stazione_convenzionata_uta(c)]
+            cand_uta = _sim(pool_uta_tutte)
+            pool_rete_uta = "tutte"
+        if cand_uta["valido"]:
+            sol_b = cand_uta
+            sol_b["pool_rete"] = pool_rete_uta
+            sol_b["consenti_rabbocco_ads"] = False
+            sol_b["operatore_keywords"] = KEYWORDS_RETI_UTA
+            desc_b = "100% Convenzionata Carta UTA e+ — Costo 0,00 €"
+
     # Se A usa colonnine fuori casello (in Tutte o Solo Tesla), prova B Solo Autostrada
-    if usa_fuori_casello and solo_ads:
+    if sol_b is None and usa_fuori_casello and solo_ads:
         cand_ads = _sim(solo_ads)
         if cand_ads["valido"]:
             sol_b = cand_ads
@@ -3300,16 +3391,57 @@ def calcola_cronologia_e_costi(sol, res):
     prezzo_col = float(res.get("costo_col_kwh", TARIFFA_ALTRI_OP_KWH))
     costo_casa = round(kwh_casa * prezzo_casa, 2)
 
-    # Per chi guida una Tesla senza tariffa colonnine personalizzata manualmente, distingue automaticamente
+    # Per Carta Aziendale UTA e+: le soste convenzionate UTA costano 0,00 €, mentre eventuali soste
+    # non convenzionate vengono segnalate chiaramente e calcolate alla tariffa pubblica standard (0,69 €/kWh).
+    # Altrimenti, per chi guida una Tesla senza tariffa personalizzata manualmente, distingue automaticamente
     # tra Tesla Supercharger (0.47 €/kWh) e altri operatori veloci (0.69 €/kWh) pesando sui kWh reali.
+    carta_uta_attiva = bool(res.get("carta_uta_attiva", False))
     auto_e_tesla = bool(res.get("auto_cfg", {}).get("is_tesla_car")) or (
         "tesla" in str(res.get("auto_nome", "")).lower()
     )
     tariffa_manuale = bool(res.get("costo_col_personalizzato", False))
     nota_tariffa_col = ""
     tariffa_media_col = prezzo_col
+    ha_soste_non_uta = False
 
-    if auto_e_tesla and (not tariffa_manuale) and soste_arricchite and kwh_colonnine > 0.0:
+    if carta_uta_attiva:
+        kwh_uta = 0.0
+        kwh_non_uta = 0.0
+        costo_col_non_uta = 0.0
+        for s in soste_arricchite:
+            kwh_s = max(0.0, (float(s["charge_to"]) - float(s["arr_pct"])) / 100.0 * bat_kwh)
+            if stazione_convenzionata_uta(s):
+                s["convenzionata_uta"] = True
+                s["avviso_uta"] = ""
+                kwh_uta += kwh_s
+            else:
+                s["convenzionata_uta"] = False
+                s["avviso_uta"] = AVVISO_NON_UTA
+                ha_soste_non_uta = True
+                kwh_non_uta += kwh_s
+                costo_col_non_uta += kwh_s * TARIFFA_ALTRI_OP_KWH
+
+        if (not tariffa_manuale) and prezzo_col <= 0.001:
+            if ha_soste_non_uta:
+                costo_col = round(costo_col_non_uta, 2)
+                tariffa_media_col = (costo_col_non_uta / kwh_colonnine) if kwh_colonnine > 0.0 else TARIFFA_ALTRI_OP_KWH
+                t_alt_txt = f"{TARIFFA_ALTRI_OP_KWH:.2f}".replace(".", ",")
+                if kwh_uta > 0.0:
+                    nota_tariffa_col = (
+                        f"Soste convenzionate UTA coperte a 0,00 € ({kwh_uta:.1f} kWh) • "
+                        f"Soste non convenzionate calcolate a {t_alt_txt} €/kWh ({kwh_non_uta:.1f} kWh)"
+                    )
+                else:
+                    nota_tariffa_col = (
+                        f"Soste non convenzionate Carta UTA e+: calcolate alla tariffa pubblica standard {t_alt_txt} €/kWh"
+                    )
+            else:
+                costo_col = 0.0
+                tariffa_media_col = 0.0
+                nota_tariffa_col = NOTA_COSTI_CARTA_UTA
+        else:
+            costo_col = round(kwh_colonnine * prezzo_col, 2)
+    elif auto_e_tesla and (not tariffa_manuale) and soste_arricchite and kwh_colonnine > 0.0:
         kwh_suc = 0.0
         kwh_altri = 0.0
         costo_col_esatto = 0.0
@@ -3381,6 +3513,7 @@ def calcola_cronologia_e_costi(sol, res):
         "costo_colonnine": costo_col,
         "tariffa_media_col": round(tariffa_media_col, 2),
         "nota_tariffa_col": nota_tariffa_col,
+        "ha_soste_non_uta": ha_soste_non_uta,
         "costo_pedaggio": costo_pedaggio,
         "costo_totale": costo_totale,
         "senza_autostrada": senza_autostrada,
@@ -4013,6 +4146,8 @@ def render_card_sosta(indice, sosta, res=None, km1_offset=0.0, tot_km_sol=None, 
     else:
         icona_fc = "🔴" if sosta.get("is_tesla") else "⚡"
         badges.append(f'<span class="ev-badge ev-b-amber">{icona_fc} Lungo la strada / Fuori casello</span>')
+    if sosta.get("avviso_uta"):
+        badges.append('<span class="ev-badge ev-b-amber">⚠️ Non convenzionata UTA</span>')
     badges.extend(
         costruisci_badge_locali(
             sosta["lat"],
@@ -4083,6 +4218,8 @@ def render_card_sosta(indice, sosta, res=None, km1_offset=0.0, tot_km_sol=None, 
     extra_html = ""
     if sosta.get("nota_extra"):
         extra_html += f'<div class="ev-info-box">{html.escape(sosta["nota_extra"])}</div>'
+    if sosta.get("avviso_uta"):
+        extra_html += f'<div class="ev-warn-box">{html.escape(sosta["avviso_uta"])}</div>'
     if sosta.get("avviso"):
         extra_html += f'<div class="ev-warn-box">{html.escape(sosta["avviso"])}</div>'
 
@@ -5329,19 +5466,29 @@ def render_calcolatore_risparmio_annuale(current_user, auto_cfg=None, guida_scel
             else (auto_cfg if isinstance(auto_cfg, dict) and auto_cfg.get("cons_base") else None)
         )
 
-        # Prezzo medio pubblico di default: 0.47 €/kWh (Tesla Supercharger) per auto/utenti Tesla, altrimenti 0.65 €/kWh
+        # Prezzo medio pubblico di default: 0.00 €/kWh con Carta Aziendale UTA e+ (o profilo Raffaele),
+        # 0.47 €/kWh (Tesla Supercharger) per auto/utenti Tesla, altrimenti 0.65 €/kWh
+        e_uta_calc = (st.session_state.get("sel_operatore") == OPZIONE_CARTA_UTA) or (utente_low == "raffaele")
         e_tesla_calc = (
             bool(isinstance(cfg_eff, dict) and cfg_eff.get("is_tesla_car"))
             or ("tesla" in str(scelta_auto_calc or "").lower())
             or (utente_low in UTENTI_TESLA)
         )
-        default_pub = 0.47 if e_tesla_calc else 0.65
+        if e_uta_calc:
+            default_pub = 0.0
+            modo_pub = "uta"
+        elif e_tesla_calc:
+            default_pub = 0.47
+            modo_pub = "tesla"
+        else:
+            default_pub = 0.65
+            modo_pub = "std"
         if (
             "calc_ann_prezzo_pub" not in st.session_state
-            or st.session_state.get("calc_ann_last_tesla") != e_tesla_calc
+            or st.session_state.get("calc_ann_last_tesla") != modo_pub
         ):
             st.session_state["calc_ann_prezzo_pub"] = default_pub
-            st.session_state["calc_ann_last_tesla"] = e_tesla_calc
+            st.session_state["calc_ann_last_tesla"] = modo_pub
 
         guida_eff = guida_scelta or st.session_state.get("sel_guida") or "🚗 Guida Regolare"
         stile_dict = STILI_GUIDA.get(guida_eff, {"autostrada": 1.0, "statale": 1.0})
@@ -5686,6 +5833,10 @@ def render_riepilogo_soluzione(sol, controlli, res, colore_bordo):
     # Banner di avviso esplicito in caso di copertura insufficiente col solo operatore scelto
     if sol.get("avviso_copertura_op"):
         st.warning(sol["avviso_copertura_op"])
+
+    # Avviso ben visibile in cima alla Soluzione se con Carta Aziendale UTA e+ sono presenti soste non convenzionate
+    if sol.get("ha_soste_non_uta"):
+        st.warning(AVVISO_NON_UTA)
 
     n_soste = len(sol["soste"])
     stato_badge = (
@@ -6132,6 +6283,7 @@ if not st.session_state.get("operatore_configurato", False):
 
     opzioni_onboarding = [
         "🌐 Nessuno (usa tutte le colonnine veloci)",
+        OPZIONE_CARTA_UTA,
         "⚡ Atlante",
         "🔌 Be Charge / Plenitude",
         "🔌 Enel X",
@@ -6142,17 +6294,26 @@ if not st.session_state.get("operatore_configurato", False):
         "🔴 Tesla Supercharger",
         "✍️ Altro marchio...",
     ]
-    idx_onb_default = (
-        opzioni_onboarding.index("🔴 Tesla Supercharger")
-        if str(current_user or "").strip().lower() in UTENTI_TESLA
-        else 0
-    )
+    utente_onb_low = str(current_user or "").strip().lower()
+    if utente_onb_low in UTENTI_TESLA:
+        idx_onb_default = opzioni_onboarding.index("🔴 Tesla Supercharger")
+    elif utente_onb_low == "raffaele":
+        idx_onb_default = opzioni_onboarding.index(OPZIONE_CARTA_UTA)
+    else:
+        idx_onb_default = 0
     scelta_onb = st.selectbox(
         "🏢 Operatore / Abbonamento preferito",
         opzioni_onboarding,
         index=idx_onb_default,
         key="sel_onboarding_op",
     )
+    if scelta_onb == OPZIONE_CARTA_UTA:
+        st.markdown(
+            f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
+            f'{html.escape(NOTA_CARTA_UTA_UI)}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
     custom_onb = ""
     if "Altro" in scelta_onb:
         custom_onb = st.text_input(
@@ -6164,6 +6325,11 @@ if not st.session_state.get("operatore_configurato", False):
     if st.button("✅ Conferma e Vai all'App", type="primary", use_container_width=True, key="btn_conferma_onboarding"):
         if scelta_onb.startswith("🌐"):
             op_target = OPERATORI_OPZIONI[0]
+            op_custom_target = ""
+            rete_target = "tutte"
+            rabbocco_target = False
+        elif scelta_onb == OPZIONE_CARTA_UTA:
+            op_target = OPZIONE_CARTA_UTA
             op_custom_target = ""
             rete_target = "tutte"
             rabbocco_target = False
@@ -6200,7 +6366,12 @@ if st.session_state.pop("reset_nuovo_viaggio", False):
     st.session_state["cfg_expanded"] = True
     st.session_state["inp_orig"] = ""
     st.session_state["inp_dest"] = ""
-    st.session_state["sel_operatore"] = st.session_state.get("default_operatore", OPERATORI_OPZIONI[0])
+    _op_def_reset = (
+        OPZIONE_CARTA_UTA
+        if str(current_user or "").strip().lower() == "raffaele"
+        else OPERATORI_OPZIONI[0]
+    )
+    st.session_state["sel_operatore"] = st.session_state.get("default_operatore", _op_def_reset)
     st.session_state["inp_operatore_custom"] = st.session_state.get("default_operatore_custom", "")
     st.session_state["rad_rete"] = st.session_state.get("default_rete", "tutte")
     st.session_state["inp_ora_partenza"] = ora_corrente_italia_arrotondata()
@@ -6288,20 +6459,33 @@ with tab_viaggio:
             # Tariffe energia modificabili (casa e colonnine veloci) per il riepilogo economico completo
             # Tariffa casa predefinita calibrata sulla bolletta reale Alperia (0.21 €/kWh) per Fabio, Elizabeth, Alessia
             utente_low_s1 = str(current_user or "").strip().lower()
+            if "sel_operatore" not in st.session_state and utente_low_s1 == "raffaele":
+                st.session_state["sel_operatore"] = OPZIONE_CARTA_UTA
+                st.session_state.setdefault("default_operatore", OPZIONE_CARTA_UTA)
             if utente_low_s1 in ("fabio", "elizabeth", "alessia"):
                 costo_casa_default = 0.21
             elif utente_low_s1 == "raffaele":
                 costo_casa_default = 0.0
             else:
                 costo_casa_default = 0.25
-            # Default intelligente colonnine veloci: 0.47 €/kWh per auto Tesla (o profilo Tesla su auto personalizzata),
-            # 0.69 €/kWh per auto non Tesla (preservando eventuali modifiche manuali dell'utente)
+            # Default intelligente colonnine veloci: 0.00 €/kWh con Carta Aziendale UTA e+ (o profilo Raffaele),
+            # 0.47 €/kWh per auto Tesla (o profilo Tesla su auto personalizzata), 0.69 €/kWh per auto non Tesla
+            # (preservando eventuali modifiche manuali dell'utente)
+            carta_uta_attiva_step1 = (
+                st.session_state.get("sel_operatore") == OPZIONE_CARTA_UTA
+                or utente_low_s1 == "raffaele"
+            )
             e_auto_tesla_step1 = (
                 bool(auto_cfg.get("is_tesla_car"))
                 or ("tesla" in str(scelta_auto or "").lower())
                 or ("Altra Auto" in str(scelta_auto or "") and utente_low_s1 in UTENTI_TESLA)
             )
-            costo_col_default = TARIFFA_TESLA_SUC_KWH if e_auto_tesla_step1 else TARIFFA_ALTRI_OP_KWH
+            if carta_uta_attiva_step1:
+                costo_col_default = 0.0
+            elif e_auto_tesla_step1:
+                costo_col_default = TARIFFA_TESLA_SUC_KWH
+            else:
+                costo_col_default = TARIFFA_ALTRI_OP_KWH
             if "num_costo_col" not in st.session_state:
                 st.session_state["num_costo_col"] = costo_col_default
                 st.session_state["last_costo_col_default"] = costo_col_default
@@ -6329,10 +6513,12 @@ with tab_viaggio:
                 max_value=2.00,
                 step=0.01,
                 format="%.2f",
-                help="0,47 €/kWh tariffa media Tesla Supercharger • 0,69 €/kWh altri operatori (auto-calcolato su soste miste se lasci il default).",
+                help="0,00 €/kWh con Carta Aziendale UTA e+ • 0,47 €/kWh Tesla Supercharger • 0,69 €/kWh altri operatori (auto-calcolato su soste miste se lasci il default).",
                 key="num_costo_col",
             )
             costo_col_personalizzato = abs(float(costo_col_kwh) - float(costo_col_default)) >= 0.005
+            if carta_uta_attiva_step1 and (not costo_col_personalizzato) and float(costo_col_kwh) <= 0.001:
+                st.caption(f"💳 {NOTA_COSTI_CARTA_UTA}")
 
             stagioni_chiavi = list(STAGIONI.keys())
             idx_stagione_default = stagioni_chiavi.index(stagione_predefinita())
@@ -6505,11 +6691,19 @@ with tab_viaggio:
             render_step_header(3, "☕ Rete, Operatore e Stile di Sosta")
 
             scelta_operatore = st.selectbox(
-                "🏢 Operatore / Marchio preferito",
+                "🏢 Operatore / Abbonamento preferito",
                 OPERATORI_OPZIONI,
                 index=0,
                 key="sel_operatore",
             )
+            carta_uta_scelta = scelta_operatore == OPZIONE_CARTA_UTA
+            if carta_uta_scelta:
+                st.markdown(
+                    f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
+                    f'{html.escape(NOTA_CARTA_UTA_UI)}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
             operatore_custom = ""
             if "Altro" in scelta_operatore:
                 operatore_custom = st.text_input(
@@ -6518,6 +6712,7 @@ with tab_viaggio:
                     key="inp_operatore_custom",
                 )
             nome_operatore, operatore_keywords = estrai_info_operatore(scelta_operatore, operatore_custom)
+            carta_uta_eff = bool(carta_uta_scelta or (utente_low_s1 == "raffaele" and not operatore_keywords))
 
             # Visibilità 3ª opzione in base all'operatore scelto, all'auto Tesla e al profilo utente:
             # - Operatore specifico -> 3 opzioni con "🎯 Solo {nome_operatore} (anche fuori casello)"
@@ -6637,6 +6832,7 @@ with tab_viaggio:
                                 p_colonnina=p_colonnina,
                                 operatore_keywords=operatore_keywords,
                                 nome_operatore=nome_operatore,
+                                carta_uta_attiva=carta_uta_eff,
                             )
                             sol_b, _, _ = genera_soluzioni_confronto(
                                 all_ch=all_ch_b,
@@ -6656,6 +6852,7 @@ with tab_viaggio:
                                 p_colonnina=p_colonnina,
                                 operatore_keywords=operatore_keywords,
                                 nome_operatore=nome_operatore,
+                                carta_uta_attiva=carta_uta_eff,
                             )
 
                             kwh_a = round((tot_km_a / 100.0) * cons_eff, 1)
@@ -6717,6 +6914,7 @@ with tab_viaggio:
                                 p_colonnina=p_colonnina,
                                 operatore_keywords=operatore_keywords,
                                 nome_operatore=nome_operatore,
+                                carta_uta_attiva=carta_uta_eff,
                             )
                             tipo_txt = "🚗 Senza Autostrada (Statali)" if evita_auto else "🛣️ Con Autostrada"
                             sol_a["tipo_strada"] = tipo_txt
@@ -6751,6 +6949,7 @@ with tab_viaggio:
                             "costo_col_kwh": float(costo_col_kwh),
                             "costo_col_default": float(costo_col_default),
                             "costo_col_personalizzato": bool(costo_col_personalizzato),
+                            "carta_uta_attiva": bool(carta_uta_scelta or utente_low_s1 == "raffaele"),
                             "cons_eff": cons_eff_viaggio,
                             "kwh_totali": kwh_totali,
                             "km_per_pct": km_per_pct_viaggio,
@@ -6985,11 +7184,18 @@ with tab_zona:
 
     # Tutti i filtri posizionati prima del pulsante di ricerca (e interattivi anche sui risultati)
     op_zona_scelto = st.selectbox(
-        "🏢 Operatore / Marchio",
+        "🏢 Operatore / Abbonamento",
         OPERATORI_ZONA_OPZIONI,
         index=0,
         key="sel_zona_operatore",
     )
+    if op_zona_scelto == OPZIONE_CARTA_UTA:
+        st.markdown(
+            f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
+            f'{html.escape(NOTA_CARTA_UTA_UI)}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
     op_zona_custom = ""
     if "Altro" in op_zona_scelto:
         op_zona_custom = st.text_input(
