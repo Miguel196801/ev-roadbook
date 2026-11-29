@@ -199,6 +199,7 @@ AUTO_LEAPMOTOR_B10_STD = "🚙 Leapmotor B10 Standard (56.2 kWh netti • 140 kW
 AUTO_LEAPMOTOR_B10_LR = "🚙 Leapmotor B10 Long Range (67.1 kWh netti • 168 kW)"
 AUTO_LEAPMOTOR_B10_LR_COMP = "🚙 Leapmotor B10 Long Range (67.1 kWh • 168 kW)"
 AUTO_LEAPMOTOR_C10_REST = "🚙 Leapmotor C10 Restyling (81.9 kWh • 800V)"
+AUTO_SKODA_ENYAQ_85 = "🚙 Škoda Enyaq 85 (77 kWh netti • 175 kW)"
 AUTO_SKODA_ELROQ_85 = "🚙 Škoda Elroq 85 (77 kWh netti • 175 kW)"
 AUTO_SKODA_PEAQ_90 = "🚙 Škoda Peaq 90 (86 kWh netti • 200 kW)"
 AUTO_VW_ID3_PRO = "🚙 Volkswagen ID.3 Pro (58 kWh netti • 125 kW)"
@@ -217,6 +218,7 @@ AUTO_OPZIONI = [
     AUTO_LEAPMOTOR_B10_STD,
     AUTO_LEAPMOTOR_B10_LR,
     AUTO_LEAPMOTOR_C10_REST,
+    AUTO_SKODA_ENYAQ_85,
     AUTO_SKODA_ELROQ_85,
     AUTO_SKODA_PEAQ_90,
     AUTO_VW_ID3_PRO,
@@ -325,6 +327,26 @@ STILI_SOSTA = {
     "🍽️ Sosta Pranzo Fuori Casello (Centro Comm. / Ristorante)": "pranzo",
 }
 
+PREF_SOSTA_AR_AUTO = "⚖️ Automatica (più veloce)"
+PREF_SOSTA_AR_ANDATA = "➡️ All'Andata (prima di arrivare)"
+PREF_SOSTA_AR_RITORNO = "⬅️ Al Ritorno (appena ripartito)"
+OPZIONI_PREF_SOSTA_AR = [
+    PREF_SOSTA_AR_AUTO,
+    PREF_SOSTA_AR_ANDATA,
+    PREF_SOSTA_AR_RITORNO,
+]
+CODICI_PREF_SOSTA_AR = {
+    PREF_SOSTA_AR_AUTO: "auto",
+    PREF_SOSTA_AR_ANDATA: "andata",
+    PREF_SOSTA_AR_RITORNO: "ritorno",
+}
+NOTA_SOSTA_AL_RITORNO = "📌 Sosta programmata al Ritorno come richiesto"
+NOTA_SOSTA_ALL_ANDATA = "📌 Sosta anticipata all'Andata come richiesto"
+AVVISO_RITORNO_INSICURO = (
+    "⚠️ Attenzione: con la batteria di partenza non arriveresti in sicurezza fino alla colonnina "
+    "del ritorno. Abbiamo quindi programmato la sosta all'Andata per garantirti il viaggio senza rischi."
+)
+
 OPZIONI_PRANZO = {
     "🛣️ Solo Autogrill / Area di Servizio (senza uscire dall'autostrada)": "pranzo_ads",
     "🛒 Anche fuori casello (Centro Commerciale o Ristorante)": "pranzo_anche_fuori",
@@ -387,7 +409,7 @@ def opzioni_auto_per_utente(current_user):
     if utente_low == "raffaele":
         return [
             AUTO_LEAPMOTOR_C10_REST,
-            AUTO_LEAPMOTOR_B10_LR_COMP,
+            AUTO_SKODA_ENYAQ_85,
             AUTO_SKODA_ELROQ_85,
             AUTO_SKODA_PEAQ_90,
             AUTO_PERSONALIZZATA,
@@ -1114,6 +1136,15 @@ def costruisci_profilo_auto(scelta_auto, custom_bat, custom_cons, custom_dc):
             "bat_kwh": 78.5,
             "cons_base": 20.5,
             "curva_dc": [(50, 210), (80, 145), (100, 60)],
+            "soc_veloce": 80,
+            "is_tesla_car": False,
+        }
+    if "Enyaq 85" in scelta_auto:
+        return {
+            "nome": "Škoda Enyaq 85 (77 kWh)",
+            "bat_kwh": 77.0,
+            "cons_base": 18.2,
+            "curva_dc": [(50, 165), (80, 115), (100, 55)],
             "soc_veloce": 80,
             "is_tesla_car": False,
         }
@@ -2348,6 +2379,7 @@ def simula_piano_viaggio(
     nome_operatore=None,
     colonnine_jolly_pool=None,
     priorita_keywords=None,
+    pref_sosta_ar="auto",
 ):
     """
     Calcola un piano completo di soste garantendo:
@@ -2452,6 +2484,12 @@ def simula_piano_viaggio(
     pct_arrivo_b = None
     max_soste = 10
     hpc_ponte_forzata = None
+    sosta_andata_anticipata_fatta = False
+    sosta_spostata_al_ritorno = False
+    applica_nota_ritorno_prossima = False
+    nota_pref_sosta_ar = None
+    avviso_pref_sosta_ar = None
+    riserva_sic_ritorno = max(p_res, float(p_target_col))
 
     def trova_jolly(stazione, arr_pct):
         """Cerca una colonnina successiva (Jolly / Piano B) entro la tratta corrente con precedenza alle AdS."""
@@ -2593,6 +2631,7 @@ def simula_piano_viaggio(
                     pct_arrivo_b = round(curr_pct, 1)
                 continue
 
+        forza_sosta_finale_andata = False
         if andata_ritorno and curr_km < km1:
             pct_a_b = curr_pct - (km1 - curr_km) / km_per_pct
             pct_a_casa = curr_pct - (tot_km - curr_km) / km_per_pct
@@ -2600,13 +2639,61 @@ def simula_piano_viaggio(
                 km1 < c["Km"] <= km1 + max(0.0, (pct_a_b - p_res) * km_per_pct)
                 for c in (pool + ads_rabbocco_pool)
             )
-            if pct_a_b >= p_arr_b and (pct_a_casa >= final_req or post_b_raggiungibile):
+            post_b_raggiungibile_sicura = any(
+                km1 < c["Km"] <= km1 + max(0.0, (pct_a_b - riserva_sic_ritorno) * km_per_pct)
+                for c in (pool + ads_rabbocco_pool)
+            )
+
+            # Se il viaggio A/R completo si chiude già senza alcuna sosta ulteriore, vai diretto
+            if pct_a_b >= p_arr_b and pct_a_casa >= final_req:
                 pct_arrivo_b = round(pct_a_b, 1)
                 curr_km = km1
                 curr_pct = pct_a_b
-                if pct_a_casa >= final_req:
-                    break
-                continue
+                break
+
+            if pref_sosta_ar == "ritorno":
+                # Consenti di arrivare diretto a B e ricaricare al Ritorno solo se la batteria garantisce
+                # almeno la riserva minima sia a destinazione sia alla prima colonnina utile del ritorno
+                if pct_a_b >= riserva_sic_ritorno and post_b_raggiungibile_sicura:
+                    pct_arrivo_b = round(pct_a_b, 1)
+                    curr_km = km1
+                    curr_pct = pct_a_b
+                    sosta_spostata_al_ritorno = True
+                    if len(soste) == 0:
+                        nota_pref_sosta_ar = NOTA_SOSTA_AL_RITORNO
+                        applica_nota_ritorno_prossima = True
+                    continue
+                if len(soste) == 0 and avviso_pref_sosta_ar is None:
+                    avviso_pref_sosta_ar = AVVISO_RITORNO_INSICURO
+            elif pref_sosta_ar == "andata":
+                # Se l'andata singola sarebbe fattibile ma il viaggio A/R completo richiede ricarica,
+                # anticipa comunque una sosta nel tratto finale dell'Andata (ultimi 60-80 km prima di B)
+                if pct_a_b >= p_arr_b and post_b_raggiungibile:
+                    if not sosta_andata_anticipata_fatta:
+                        max_reach_and = curr_km + max(0.0, (curr_pct - 5.0) * km_per_pct)
+                        ha_col_andata = any(
+                            curr_km + 3.0 < c["Km"] <= min(km1, max_reach_and)
+                            for c in pool
+                        )
+                        if ha_col_andata:
+                            forza_sosta_finale_andata = True
+                        else:
+                            pct_arrivo_b = round(pct_a_b, 1)
+                            curr_km = km1
+                            curr_pct = pct_a_b
+                            continue
+                    else:
+                        pct_arrivo_b = round(pct_a_b, 1)
+                        curr_km = km1
+                        curr_pct = pct_a_b
+                        continue
+            else:
+                if pct_a_b >= p_arr_b and post_b_raggiungibile:
+                    pct_arrivo_b = round(pct_a_b, 1)
+                    curr_km = km1
+                    curr_pct = pct_a_b
+                    continue
+
             limite_superiore_km = km1
             tratto_verso_b = True
         else:
@@ -2635,6 +2722,13 @@ def simula_piano_viaggio(
             ]
             if reach:
                 max_reach_km = max_reach_emerg
+
+        # Se l'utente ha scelto di anticipare la sosta all'Andata, concentra la scelta negli ultimi 60-80 km prima di B
+        if forza_sosta_finale_andata and reach:
+            km_min_finale = max(curr_km + 3.0, km1 - 80.0)
+            reach_finale = [c for c in reach if c["Km"] >= km_min_finale]
+            if reach_finale:
+                reach = reach_finale
 
         # Candidati AdS per eventuale rabbocco veloce <= 8 min senza uscire dal casello
         reach_ads_extra = [
@@ -3002,6 +3096,14 @@ def simula_piano_viaggio(
             )
             nota_extra = f"{nota_ponte} {nota_extra}".strip() if nota_extra else nota_ponte
 
+        if forza_sosta_finale_andata:
+            sosta_andata_anticipata_fatta = True
+            nota_pref_sosta_ar = NOTA_SOSTA_ALL_ANDATA
+            nota_extra = f"{NOTA_SOSTA_ALL_ANDATA} • {nota_extra}" if nota_extra else NOTA_SOSTA_ALL_ANDATA
+        elif applica_nota_ritorno_prossima and (not tratto_verso_b):
+            applica_nota_ritorno_prossima = False
+            nota_extra = f"{NOTA_SOSTA_AL_RITORNO} • {nota_extra}" if nota_extra else NOTA_SOSTA_AL_RITORNO
+
         st_scelta = scelta["stazione"]
         soste.append(
             {
@@ -3025,7 +3127,8 @@ def simula_piano_viaggio(
     if pct_arrivo_b is None:
         pct_arrivo_b = round(pct_finale_reale, 1)
 
-    if pct_arrivo_b < p_arr_b - 0.5 or pct_finale_reale < final_req - 0.5:
+    p_arr_b_check = min(p_arr_b, riserva_sic_ritorno) if sosta_spostata_al_ritorno else p_arr_b
+    if pct_arrivo_b < p_arr_b_check - 0.5 or pct_finale_reale < final_req - 0.5:
         return {
             "valido": False,
             "soste": soste,
@@ -3044,6 +3147,8 @@ def simula_piano_viaggio(
         "pct_rientro_a": round(pct_finale_reale, 1) if andata_ritorno else None,
         "errore": None,
         "sosta_opzionale": False,
+        "nota_pref_sosta_ar": nota_pref_sosta_ar,
+        "avviso_pref_sosta_ar": avviso_pref_sosta_ar,
     }
 
 
@@ -3066,6 +3171,7 @@ def genera_soluzioni_confronto(
     operatore_keywords=None,
     nome_operatore=None,
     carta_uta_attiva=False,
+    pref_sosta_ar="auto",
 ):
     """
     Genera Soluzione A (Consigliata nel rispetto della rete e dell'operatore scelti) e Soluzione B (Alternativa).
@@ -3090,6 +3196,7 @@ def genera_soluzioni_confronto(
             p_colonnina=p_colonnina,
             pranzo_dove=pranzo_dove,
             colonnine_jolly_pool=all_ch,
+            pref_sosta_ar=pref_sosta_ar,
             **extra_kwargs,
         )
 
@@ -5838,6 +5945,17 @@ def render_riepilogo_soluzione(sol, controlli, res, colore_bordo):
     if sol.get("ha_soste_non_uta"):
         st.warning(AVVISO_NON_UTA)
 
+    # Avviso o nota discreta sulla preferenza di collocazione sosta Andata / Ritorno
+    if sol.get("avviso_pref_sosta_ar"):
+        st.warning(sol["avviso_pref_sosta_ar"])
+    elif sol.get("nota_pref_sosta_ar"):
+        st.markdown(
+            f'<div class="ev-info-box" style="margin-bottom:10px;">'
+            f'{html.escape(sol["nota_pref_sosta_ar"])}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
     n_soste = len(sol["soste"])
     stato_badge = (
         '<span class="ev-badge ev-b-green">✅ Diretto • 0 soste</span>'
@@ -6576,6 +6694,22 @@ with tab_viaggio:
             )
             andata_ritorno = "Ritorno" in modalita_viaggio
 
+            pref_sosta_ar_codice = "auto"
+            if andata_ritorno:
+                pref_sosta_ar_label = st.radio(
+                    "🔄 Se serve una sosta vicino a destinazione, dove la preferisci?",
+                    OPZIONI_PREF_SOSTA_AR,
+                    index=0,
+                    horizontal=True,
+                    help=(
+                        "Utile per chi viaggia per lavoro: scegli se fermarti a caricare prima dell'appuntamento "
+                        "oppure arrivare diretto a destinazione e ricaricare con comodo al ritorno "
+                        "(se l'autonomia lo consente in sicurezza)."
+                    ),
+                    key="rad_pref_sosta_ar",
+                )
+                pref_sosta_ar_codice = CODICI_PREF_SOSTA_AR.get(pref_sosta_ar_label, "auto")
+
             # Ora di partenza modificabile (preimpostata sull'ora italiana arrotondata ai 5 min) + permanenza se A/R
             ore_permanenza = 2.0
             if andata_ritorno:
@@ -6833,6 +6967,7 @@ with tab_viaggio:
                                 operatore_keywords=operatore_keywords,
                                 nome_operatore=nome_operatore,
                                 carta_uta_attiva=carta_uta_eff,
+                                pref_sosta_ar=pref_sosta_ar_codice,
                             )
                             sol_b, _, _ = genera_soluzioni_confronto(
                                 all_ch=all_ch_b,
@@ -6853,6 +6988,7 @@ with tab_viaggio:
                                 operatore_keywords=operatore_keywords,
                                 nome_operatore=nome_operatore,
                                 carta_uta_attiva=carta_uta_eff,
+                                pref_sosta_ar=pref_sosta_ar_codice,
                             )
 
                             kwh_a = round((tot_km_a / 100.0) * cons_eff, 1)
@@ -6915,6 +7051,7 @@ with tab_viaggio:
                                 operatore_keywords=operatore_keywords,
                                 nome_operatore=nome_operatore,
                                 carta_uta_attiva=carta_uta_eff,
+                                pref_sosta_ar=pref_sosta_ar_codice,
                             )
                             tipo_txt = "🚗 Senza Autostrada (Statali)" if evita_auto else "🛣️ Con Autostrada"
                             sol_a["tipo_strada"] = tipo_txt
@@ -6950,6 +7087,7 @@ with tab_viaggio:
                             "costo_col_default": float(costo_col_default),
                             "costo_col_personalizzato": bool(costo_col_personalizzato),
                             "carta_uta_attiva": bool(carta_uta_scelta or utente_low_s1 == "raffaele"),
+                            "pref_sosta_ar": pref_sosta_ar_codice,
                             "cons_eff": cons_eff_viaggio,
                             "kwh_totali": kwh_totali,
                             "km_per_pct": km_per_pct_viaggio,
@@ -7390,6 +7528,7 @@ with _col_out_r:
             "calc_ext_auto_pct",
             "calc_ext_casa_pct",
             "sel_onboarding_op",
+            "rad_pref_sosta_ar",
         ):
             st.session_state.pop(chiave, None)
         for chiave in list(st.session_state.keys()):
