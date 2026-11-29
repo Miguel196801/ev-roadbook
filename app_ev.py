@@ -290,6 +290,9 @@ AVVISO_NON_UTA_IN_SOL_B = (
     "(ricarica eventualmente a carico personale). La SOLUZIONE A qui sopra è 100% convenzionata UTA a 0,00 €."
 )
 SOGLIA_PROMOZIONE_CONVENZIONATA_MIN = 10
+PENALITA_NON_CONVENZIONATA_MIN = 10
+PENALITA_FUORI_AUTOSTRADA_MIN = 10
+SOGLIA_RISPARMIO_SOSTA_EXTRA_MIN = 15
 NOTA_PROMOZIONE_CONVENZIONATA = (
     "✅ Consigliata: 100% convenzionata / gratuita "
     "(differenza entro 10 min rispetto all'alternativa a pagamento)"
@@ -2431,6 +2434,7 @@ def simula_piano_viaggio(
     colonnine_jolly_pool=None,
     priorita_keywords=None,
     pref_sosta_ar="auto",
+    mostra_nota_pref_ar=True,
 ):
     """
     Calcola un piano completo di soste garantendo:
@@ -2703,18 +2707,19 @@ def simula_piano_viaggio(
                 break
 
             if pref_sosta_ar == "ritorno":
-                # Consenti di arrivare diretto a B e ricaricare al Ritorno solo se la batteria garantisce
-                # almeno la riserva minima sia a destinazione sia alla prima colonnina utile del ritorno
-                if pct_a_b >= riserva_sic_ritorno and post_b_raggiungibile_sicura:
+                # Priorità assoluta sicurezza: consente di arrivare diretto a B e ricaricare al Ritorno
+                # SOLO se rispetta sia % Minima all'Arrivo (B) sia la riserva minima fino alla 1ª colonnina del ritorno
+                soglia_b_ritorno = max(float(p_arr_b), riserva_sic_ritorno)
+                if pct_a_b >= soglia_b_ritorno and post_b_raggiungibile_sicura:
                     pct_arrivo_b = round(pct_a_b, 1)
                     curr_km = km1
                     curr_pct = pct_a_b
                     sosta_spostata_al_ritorno = True
-                    if len(soste) == 0:
+                    if len(soste) == 0 and mostra_nota_pref_ar:
                         nota_pref_sosta_ar = NOTA_SOSTA_AL_RITORNO
                         applica_nota_ritorno_prossima = True
                     continue
-                if len(soste) == 0 and avviso_pref_sosta_ar is None:
+                if len(soste) == 0 and mostra_nota_pref_ar and avviso_pref_sosta_ar is None:
                     avviso_pref_sosta_ar = AVVISO_RITORNO_INSICURO
             elif pref_sosta_ar == "andata":
                 # Se l'andata singola sarebbe fattibile ma il viaggio A/R completo richiede ricarica,
@@ -3149,11 +3154,13 @@ def simula_piano_viaggio(
 
         if forza_sosta_finale_andata:
             sosta_andata_anticipata_fatta = True
-            nota_pref_sosta_ar = NOTA_SOSTA_ALL_ANDATA
-            nota_extra = f"{NOTA_SOSTA_ALL_ANDATA} • {nota_extra}" if nota_extra else NOTA_SOSTA_ALL_ANDATA
+            if mostra_nota_pref_ar:
+                nota_pref_sosta_ar = NOTA_SOSTA_ALL_ANDATA
+                nota_extra = f"{NOTA_SOSTA_ALL_ANDATA} • {nota_extra}" if nota_extra else NOTA_SOSTA_ALL_ANDATA
         elif applica_nota_ritorno_prossima and (not tratto_verso_b):
             applica_nota_ritorno_prossima = False
-            nota_extra = f"{NOTA_SOSTA_AL_RITORNO} • {nota_extra}" if nota_extra else NOTA_SOSTA_AL_RITORNO
+            if mostra_nota_pref_ar:
+                nota_extra = f"{NOTA_SOSTA_AL_RITORNO} • {nota_extra}" if nota_extra else NOTA_SOSTA_AL_RITORNO
 
         st_scelta = scelta["stazione"]
         soste.append(
@@ -3178,8 +3185,8 @@ def simula_piano_viaggio(
     if pct_arrivo_b is None:
         pct_arrivo_b = round(pct_finale_reale, 1)
 
-    p_arr_b_check = min(p_arr_b, riserva_sic_ritorno) if sosta_spostata_al_ritorno else p_arr_b
-    if pct_arrivo_b < p_arr_b_check - 0.5 or pct_finale_reale < final_req - 0.5:
+    # Priorità 1 (assoluta): nessuna tratta può scendere sotto % Minima all'Arrivo (B) o % Minima al Rientro (A)
+    if pct_arrivo_b < p_arr_b - 0.5 or pct_finale_reale < final_req - 0.5:
         return {
             "valido": False,
             "soste": soste,
@@ -3201,6 +3208,30 @@ def simula_piano_viaggio(
         "nota_pref_sosta_ar": nota_pref_sosta_ar,
         "avviso_pref_sosta_ar": avviso_pref_sosta_ar,
     }
+
+
+def calcola_punteggio_itinerario(sol, ha_abbonamento_attivo=False, fn_convenzionata=None):
+    """
+    Calcola in modo deterministico il tempo equivalente comparabile (tempo_effettivo_min)
+    di una soluzione valida per ordinare SOLUZIONE A vs SOLUZIONE B senza conflitti:
+    - +10 min virtuali per ogni sosta NON convenzionata / a pagamento (se è attiva una tessera/abbonamento)
+    - +10 min virtuali per ogni sosta fuori dall'Autostrada (uscita al casello) rispetto a una sosta in AdS.
+    """
+    soste = sol.get("soste", []) or []
+    tempo_reale = int(sol.get("tempo_totale_min", 0))
+    n_non_conv = (
+        sum(1 for s in soste if not fn_convenzionata(s))
+        if (ha_abbonamento_attivo and callable(fn_convenzionata))
+        else 0
+    )
+    n_fuori_ads = sum(1 for s in soste if not bool(s.get("in_ads")))
+    pen_conv = n_non_conv * PENALITA_NON_CONVENZIONATA_MIN
+    pen_ads = n_fuori_ads * PENALITA_FUORI_AUTOSTRADA_MIN
+    tempo_effettivo = tempo_reale + pen_conv + pen_ads
+    sol["n_non_conv"] = n_non_conv
+    sol["n_fuori_ads"] = n_fuori_ads
+    sol["tempo_effettivo_min"] = tempo_effettivo
+    return tempo_effettivo
 
 
 def genera_soluzioni_confronto(
@@ -3225,13 +3256,14 @@ def genera_soluzioni_confronto(
     pref_sosta_ar="auto",
 ):
     """
-    Genera Soluzione A (Consigliata nel rispetto della rete e dell'operatore scelti) e Soluzione B (Alternativa).
-    Se è scelto un operatore specifico ma la copertura non basta, emette un avviso chiaro e calcola
-    una soluzione mista di salvataggio privilegiando l'operatore scelto fin dove possibile.
-    Con Carta Aziendale UTA e+ attiva, Soluzione A resta libera (più rapida/comoda) e, se contiene almeno
-    una sosta non convenzionata UTA, Soluzione B filtra rigorosamente solo colonnine convenzionate UTA.
+    Genera e ordina in modo unificato e deterministico SOLUZIONE A (Consigliata) e SOLUZIONE B (Alternativa)
+    rispettando la gerarchia di priorità:
+    1. Sicurezza e rispetto assoluto di % Minima all'Arrivo (B) e % Minima al Rientro a Casa (A).
+    2. Numero minimo di soste in modalità Automatica A/R (preferisce meno soste salvo risparmio > 15 min reali).
+    3. Funzione di punteggio unica (tempo_effettivo_min): +10 min virtuali per sosta fuori tessera/abbonamento
+       e +10 min virtuali per sosta fuori Autostrada (uscita al casello).
     """
-    def _sim(colonnine_pool, **extra_kwargs):
+    def _sim(colonnine_pool, pref_ar_override=None, mostra_nota_ar=True, **extra_kwargs):
         return simula_piano_viaggio(
             colonnine_pool,
             auto_cfg,
@@ -3247,218 +3279,367 @@ def genera_soluzioni_confronto(
             p_colonnina=p_colonnina,
             pranzo_dove=pranzo_dove,
             colonnine_jolly_pool=all_ch,
-            pref_sosta_ar=pref_sosta_ar,
+            pref_sosta_ar=pref_sosta_ar if pref_ar_override is None else pref_ar_override,
+            mostra_nota_pref_ar=mostra_nota_ar,
             **extra_kwargs,
         )
 
     solo_ads = [c for c in all_ch if c["in_ads"]]
     solo_tesla = [c for c in all_ch if c["is_tesla"]]
-
-    if rete_codice == "ads":
-        pool_primario = solo_ads
-    elif rete_codice == "tesla":
-        pool_primario = solo_tesla
-    else:
-        pool_primario = all_ch
-
-    # Rabbocco veloce <= 8 min in Autostrada valido per qualsiasi operatore scelto (Tesla, Ionity, Ewiva, ecc.)
     e_filtro_operatore = (rete_codice in ("tesla", "operatore")) or bool(operatore_keywords)
     extra_ads = solo_ads if (consenti_rabbocco_ads and e_filtro_operatore) else []
 
-    avviso_copertura_op = None
-    op_kw_attivo_su_a = operatore_keywords
+    # Determina se è attiva una carta aziendale o un abbonamento/rete specifica
+    usa_uta_conv = bool(carta_uta_attiva and not operatore_keywords and rete_codice != "tesla")
+    usa_abb_conv = bool(operatore_keywords) or (rete_codice == "tesla")
+    ha_abbonamento_attivo = usa_uta_conv or usa_abb_conv
+    kw_abb = operatore_keywords if operatore_keywords else (("tesla", "supercharger") if rete_codice == "tesla" else None)
+    lbl_abb = "Carta UTA e+" if usa_uta_conv else (nome_operatore or "Tesla Supercharger")
 
-    if operatore_keywords:
-        pool_solo_op = [c for c in pool_primario if match_operatore_kw(c, operatore_keywords)]
-        sol_a = _sim(
-            pool_solo_op,
-            extra_ads_rabbocco=extra_ads,
-            consenti_rabbocco_ads=consenti_rabbocco_ads,
+    def _e_stazione_conv(st):
+        if usa_uta_conv:
+            return stazione_convenzionata_uta(st)
+        if usa_abb_conv and kw_abb:
+            return bool(st.get("is_tesla")) if rete_codice == "tesla" else match_operatore_kw(st, kw_abb)
+        return True
+
+    # Verifica se in A/R Automatica l'andata diretta rispetta % Minima all'Arrivo (B)
+    # per confrontare sia 0 soste andata + ritorno sia sosta anticipata all'andata (Priorità 2)
+    confronta_ar_auto = (
+        andata_ritorno
+        and pref_sosta_ar == "auto"
+        and (float(p_start) - float(km1) / float(km_per_pct) >= float(p_arr_b))
+    )
+
+    def _simula_con_varianti_ar(pool_cand, pool_rete_lbl, op_kw_lbl=None, consenti_rabb=False, **extra_kwargs):
+        """Esegue la simulazione base e, se in A/R Automatica, aggiunge la variante con sosta anticipata all'Andata."""
+        risultati = []
+        s1 = _sim(pool_cand, consenti_rabbocco_ads=consenti_rabb, **extra_kwargs)
+        s1["pool_rete"] = pool_rete_lbl
+        s1["consenti_rabbocco_ads"] = consenti_rabb
+        s1["operatore_keywords"] = op_kw_lbl
+        s1["avviso_copertura_op"] = None
+        risultati.append(s1)
+
+        if confronta_ar_auto and s1.get("valido") and len(s1.get("soste", [])) > 0:
+            s2 = _sim(
+                pool_cand,
+                pref_ar_override="andata",
+                mostra_nota_ar=False,
+                consenti_rabbocco_ads=consenti_rabb,
+                **extra_kwargs,
+            )
+            if s2.get("valido") and len(s2.get("soste", [])) > 0:
+                s2["pool_rete"] = pool_rete_lbl
+                s2["consenti_rabbocco_ads"] = consenti_rabb
+                s2["operatore_keywords"] = op_kw_lbl
+                s2["avviso_copertura_op"] = None
+                risultati.append(s2)
+        return risultati
+
+    def _classifica_candidati(lista_raw):
+        """Deduplica per sequenza di soste e ordina in modo deterministico secondo Priorità 2 + Priorità 3."""
+        validi_dedup = {}
+        for cand in lista_raw:
+            if not cand or not cand.get("valido"):
+                continue
+            calcola_punteggio_itinerario(cand, ha_abbonamento_attivo, _e_stazione_conv)
+            chiave_seq = tuple((s["Km"], s["Stazione"]) for s in cand.get("soste", []))
+            if chiave_seq not in validi_dedup:
+                validi_dedup[chiave_seq] = cand
+            else:
+                ex = validi_dedup[chiave_seq]
+                if int(cand["tempo_totale_min"]) < int(ex["tempo_totale_min"]):
+                    validi_dedup[chiave_seq] = cand
+                elif int(cand["tempo_totale_min"]) == int(ex["tempo_totale_min"]):
+                    if cand.get("operatore_keywords") and not ex.get("operatore_keywords"):
+                        validi_dedup[chiave_seq] = cand
+
+        candidati = list(validi_dedup.values())
+        if not candidati:
+            return []
+
+        # Priorità 2: numero minimo di soste (una soluzione con più soste batte min_soste solo se risparmia > 15 min reali)
+        min_soste_disp = min(len(c.get("soste", [])) for c in candidati)
+        best_reale_min_soste = min(
+            int(c["tempo_totale_min"])
+            for c in candidati
+            if len(c.get("soste", [])) == min_soste_disp
         )
-        if not sol_a["valido"]:
-            # Copertura insufficiente con il solo operatore scelto -> soluzione mista di salvataggio
-            avviso_copertura_op = (
-                f"⚠️ Attenzione: copertura insufficiente con il solo operatore '{nome_operatore}' "
-                f"per completare questo viaggio. È stata calcolata una soluzione mista usando "
-                f"'{nome_operatore}' fin dove possibile e colmando i tratti scoperti con altre colonnine veloci."
+
+        def _chiave_ord(c):
+            n_s = len(c.get("soste", []))
+            t_reale = int(c["tempo_totale_min"])
+            t_eff = int(c["tempo_effettivo_min"])
+            pen_soste_extra = 0
+            if n_s > min_soste_disp:
+                risparmio_reale = best_reale_min_soste - t_reale
+                if risparmio_reale <= SOGLIA_RISPARMIO_SOSTA_EXTRA_MIN:
+                    pen_soste_extra = 1
+            return (
+                pen_soste_extra,
+                t_eff,
+                int(c.get("n_non_conv", 0)),
+                int(c.get("n_fuori_ads", 0)),
+                n_s,
+                t_reale,
             )
-            pool_salvataggio = pool_primario if pool_primario else all_ch
-            sol_a = _sim(
-                pool_salvataggio,
+
+        candidati.sort(key=_chiave_ord)
+        return candidati
+
+    # 1) Controllo rapido viaggio diretto con 0 soste obbligatorie
+    pool_zero = solo_ads if rete_codice == "ads" else all_ch
+    if rete_codice == "tesla":
+        pool_zero = solo_tesla
+    elif operatore_keywords:
+        pool_zero = [c for c in pool_zero if match_operatore_kw(c, operatore_keywords)]
+    probe_zero = _sim(pool_zero)
+    if probe_zero.get("valido") and len(probe_zero.get("soste", [])) == 0:
+        probe_zero["pool_rete"] = rete_codice
+        probe_zero["consenti_rabbocco_ads"] = False
+        probe_zero["operatore_keywords"] = operatore_keywords
+        probe_zero["avviso_copertura_op"] = None
+        if stile_codice in ("caffe", "pranzo"):
+            etichetta_b = "Con Pausa Pranzo" if stile_codice == "pranzo" else "Con Pausa Caffè"
+            sol_b_opz = _sim(pool_zero if pool_zero else all_ch, forza_pausa_opzionale=True)
+            sol_b_opz["pool_rete"] = rete_codice
+            sol_b_opz["consenti_rabbocco_ads"] = False
+            return probe_zero, sol_b_opz, f"Alternativa — {etichetta_b} opzionale"
+        return probe_zero, None, "Nessuna alternativa necessaria"
+
+    # 2) Raccolta candidati coerenti con la modalità di rete selezionata
+    candidati_primari_raw = []
+    avviso_copertura_op = None
+
+    if rete_codice == "ads":
+        # L'utente ha richiesto espressamente "Solo in Autostrada" per la Soluzione A
+        if solo_ads:
+            if operatore_keywords:
+                pool_op_ads = [c for c in solo_ads if match_operatore_kw(c, operatore_keywords)]
+                candidati_primari_raw.extend(_simula_con_varianti_ar(pool_op_ads, "ads", op_kw_lbl=operatore_keywords))
+            else:
+                candidati_primari_raw.extend(_simula_con_varianti_ar(solo_ads, "ads"))
+                if usa_uta_conv:
+                    pool_uta_ads = [c for c in solo_ads if stazione_convenzionata_uta(c)]
+                    candidati_primari_raw.extend(_simula_con_varianti_ar(pool_uta_ads, "ads", op_kw_lbl=KEYWORDS_RETI_UTA))
+
+        classificati_a = _classifica_candidati(candidati_primari_raw)
+        if not classificati_a:
+            # Nessuna colonnina sufficiente Solo in Autostrada: Soluzione A invalida e Soluzione B su tutte le veloci
+            sol_a_fail = candidati_primari_raw[0] if candidati_primari_raw else _sim(solo_ads)
+            sol_a_fail["pool_rete"] = "ads"
+            sol_a_fail["consenti_rabbocco_ads"] = False
+            sol_a_fail["operatore_keywords"] = operatore_keywords
+            sol_a_fail["avviso_copertura_op"] = None
+
+            cand_b_raw = _simula_con_varianti_ar(all_ch, "tutte")
+            if usa_uta_conv:
+                pool_uta_all = [c for c in all_ch if stazione_convenzionata_uta(c)]
+                cand_b_raw.extend(_simula_con_varianti_ar(pool_uta_all, "tutte", op_kw_lbl=KEYWORDS_RETI_UTA))
+            classificati_b = _classifica_candidati(cand_b_raw)
+            if classificati_b:
+                sol_b_fall = classificati_b[0]
+                desc_b_fall = (
+                    "100% Convenzionata Carta UTA e+ — Costo 0,00 €"
+                    if (usa_uta_conv and sol_b_fall.get("n_non_conv", 0) == 0)
+                    else "Alternativa — Tutte le colonnine veloci"
+                )
+                return sol_a_fail, sol_b_fall, desc_b_fall
+            return sol_a_fail, None, "Alternativa — Tutte le colonnine veloci"
+    else:
+        # Modalità Tutte / Operatore / Tesla: raccoglie tutti i candidati rilevanti e li ordina con la funzione unica
+        # a) Itinerario generale (tutte le colonnine veloci)
+        candidati_primari_raw.extend(_simula_con_varianti_ar(all_ch, "tutte"))
+        # b) Itinerario direttamente in Autostrada (AdS), così il bonus +10 min AdS è sempre valutato
+        if solo_ads:
+            candidati_primari_raw.extend(_simula_con_varianti_ar(solo_ads, "ads"))
+        # c) Itinerari 100% convenzionati UTA (sia su tutta la rete sia Solo AdS)
+        if usa_uta_conv:
+            pool_uta_all = [c for c in all_ch if stazione_convenzionata_uta(c)]
+            candidati_primari_raw.extend(_simula_con_varianti_ar(pool_uta_all, "tutte", op_kw_lbl=KEYWORDS_RETI_UTA))
+            if solo_ads:
+                pool_uta_ads = [c for c in solo_ads if stazione_convenzionata_uta(c)]
+                candidati_primari_raw.extend(_simula_con_varianti_ar(pool_uta_ads, "ads", op_kw_lbl=KEYWORDS_RETI_UTA))
+        # d) Itinerari 100% su Rete Tesla o Operatore/Abbonamento specifico
+        if usa_abb_conv and kw_abb:
+            pool_abb_all = solo_tesla if rete_codice == "tesla" else [c for c in all_ch if match_operatore_kw(c, kw_abb)]
+            res_abb = _simula_con_varianti_ar(
+                pool_abb_all,
+                "tesla" if rete_codice == "tesla" else "operatore",
+                op_kw_lbl=kw_abb if operatore_keywords else None,
+                consenti_rabb=consenti_rabbocco_ads,
                 extra_ads_rabbocco=extra_ads,
-                consenti_rabbocco_ads=consenti_rabbocco_ads,
-                operatore_keywords=operatore_keywords,
-                nome_operatore=nome_operatore,
             )
-            if not sol_a["valido"] and pool_salvataggio is not all_ch:
-                sol_a = _sim(
+            candidati_primari_raw.extend(res_abb)
+            ha_abb_valido = any(r.get("valido") for r in res_abb)
+            if solo_ads:
+                pool_abb_ads = [c for c in solo_ads if _e_stazione_conv(c)]
+                if pool_abb_ads:
+                    candidati_primari_raw.extend(
+                        _simula_con_varianti_ar(
+                            pool_abb_ads,
+                            "ads",
+                            op_kw_lbl=kw_abb if operatore_keywords else None,
+                        )
+                    )
+            if not ha_abb_valido and operatore_keywords:
+                # Soluzione mista di salvataggio quando l'operatore singolo non copre l'intero percorso
+                avviso_copertura_op = (
+                    f"⚠️ Attenzione: copertura insufficiente con il solo operatore '{nome_operatore}' "
+                    f"per completare questo viaggio. È stata calcolata una soluzione mista usando "
+                    f"'{nome_operatore}' fin dove possibile e colmando i tratti scoperti con altre colonnine veloci."
+                )
+                salvataggio = _sim(
                     all_ch,
+                    extra_ads_rabbocco=extra_ads,
+                    consenti_rabbocco_ads=consenti_rabbocco_ads,
                     operatore_keywords=operatore_keywords,
                     nome_operatore=nome_operatore,
                 )
-            op_kw_attivo_su_a = None
-    else:
-        sol_a = _sim(
-            pool_primario,
-            extra_ads_rabbocco=extra_ads,
-            consenti_rabbocco_ads=consenti_rabbocco_ads,
-        )
+                salvataggio["pool_rete"] = "tutte"
+                salvataggio["consenti_rabbocco_ads"] = consenti_rabbocco_ads
+                salvataggio["operatore_keywords"] = None
+                salvataggio["avviso_copertura_op"] = avviso_copertura_op
+                candidati_primari_raw.append(salvataggio)
 
-    sol_a["pool_rete"] = "tutte" if avviso_copertura_op else rete_codice
-    sol_a["consenti_rabbocco_ads"] = consenti_rabbocco_ads
-    sol_a["operatore_keywords"] = op_kw_attivo_su_a
-    sol_a["avviso_copertura_op"] = avviso_copertura_op
+        classificati_a = _classifica_candidati(candidati_primari_raw)
+        if not classificati_a:
+            sol_fail = candidati_primari_raw[0] if candidati_primari_raw else _sim(all_ch)
+            sol_fail["pool_rete"] = rete_codice
+            sol_fail["consenti_rabbocco_ads"] = consenti_rabbocco_ads
+            sol_fail["operatore_keywords"] = operatore_keywords
+            sol_fail["avviso_copertura_op"] = avviso_copertura_op
+            return sol_fail, None, "Nessuna alternativa disponibile"
 
-    # Caso senza soste obbligatorie
-    if sol_a["valido"] and len(sol_a["soste"]) == 0:
-        if stile_codice in ("caffe", "pranzo"):
-            etichetta_b = "Con Pausa Pranzo" if stile_codice == "pranzo" else "Con Pausa Caffè"
-            sol_b = _sim(pool_primario, forza_pausa_opzionale=True)
-            sol_b["pool_rete"] = rete_codice
-            sol_b["consenti_rabbocco_ads"] = False
-            return sol_a, sol_b, f"Alternativa — {etichetta_b} opzionale"
-        return sol_a, None, "Nessuna alternativa necessaria"
-
+    # 3) Promozione del vincitore a SOLUZIONE A e selezione intelligente di SOLUZIONE B
+    sol_a = classificati_a[0]
+    altri = classificati_a[1:]
     sol_b = None
-    desc_b = "Alternativa — Solo Autostrada"
-    promozione_convenzionata_attiva = False
-    usa_fuori_casello = sol_a["valido"] and any(not s["in_ads"] for s in sol_a["soste"])
+    desc_b = "Alternativa — Altra opzione di sosta"
 
-    # 1) Regola intelligente con Carta Aziendale UTA e+ attiva:
-    #    - Se Soluzione A include almeno una sosta non convenzionata UTA, calcola l'itinerario 100% convenzionato UTA.
-    #    - Se la differenza di tempo totale è <= 10 min, promuove automaticamente la 100% convenzionata a SOLUZIONE A
-    #      e sposta l'alternativa leggermente più rapida (fuori tessera) in SOLUZIONE B.
-    #    - Se la differenza supera 10 min, mantiene la più rapida in SOLUZIONE A (con avviso) e la 100% UTA in B.
-    ha_non_uta_in_a = (
-        carta_uta_attiva
-        and (not operatore_keywords)
-        and sol_a["valido"]
-        and any(not stazione_convenzionata_uta(s) for s in sol_a.get("soste", []))
-    )
-    if ha_non_uta_in_a:
-        pool_uta_primario = [c for c in pool_primario if stazione_convenzionata_uta(c)]
-        cand_uta = _sim(pool_uta_primario)
-        pool_rete_uta = rete_codice
-        if not cand_uta["valido"] and pool_primario is not all_ch:
-            pool_uta_tutte = [c for c in all_ch if stazione_convenzionata_uta(c)]
-            cand_uta = _sim(pool_uta_tutte)
-            pool_rete_uta = "tutte"
-        if cand_uta["valido"]:
-            cand_uta["pool_rete"] = pool_rete_uta
-            cand_uta["consenti_rabbocco_ads"] = False
-            cand_uta["operatore_keywords"] = KEYWORDS_RETI_UTA
-            cand_uta["avviso_copertura_op"] = None
+    if avviso_copertura_op and sol_a.get("n_non_conv", 0) > 0 and not sol_a.get("avviso_copertura_op"):
+        sol_a["avviso_copertura_op"] = avviso_copertura_op
 
-            diff_min_uta = int(cand_uta["tempo_totale_min"]) - int(sol_a["tempo_totale_min"])
-            if diff_min_uta <= SOGLIA_PROMOZIONE_CONVENZIONATA_MIN:
-                sol_rapida_pag = sol_a
-                sol_rapida_pag["in_soluzione_b"] = True
-                sol_a = cand_uta
-                sol_a["nota_promozione_conv"] = NOTA_PROMOZIONE_CONVENZIONATA
-                sol_a["desc_a_override"] = "Consigliata — 100% Convenzionata Carta UTA e+"
-                sol_b = sol_rapida_pag
-                desc_b = "Alternativa più rapida ma con sosta fuori tessera/abbonamento"
-                promozione_convenzionata_attiva = True
-            else:
-                sol_b = cand_uta
-                desc_b = "100% Convenzionata Carta UTA e+ — Costo 0,00 €"
-                promozione_convenzionata_attiva = True
-
-    # 2) Regola intelligente per Rete Tesla o Abbonamento / Operatore specifico attivo:
-    #    Confronta l'itinerario 100% convenzionato/abbonamento (sol_a) con l'itinerario più rapido generale (all_ch).
-    elif (
-        (bool(operatore_keywords) or rete_codice == "tesla")
-        and (not avviso_copertura_op)
-        and sol_a["valido"]
-        and sol_a.get("soste")
-    ):
-        cand_rapida_gen = _sim(all_ch)
-        if cand_rapida_gen["valido"] and cand_rapida_gen.get("soste"):
-            chiavi_conv = {(s["Km"], s["Stazione"]) for s in sol_a["soste"]}
-            chiavi_gen = {(s["Km"], s["Stazione"]) for s in cand_rapida_gen["soste"]}
-            kw_verifica = operatore_keywords if operatore_keywords else ("tesla", "supercharger")
-            gen_ha_fuori_abb = any(not match_operatore_kw(s, kw_verifica) for s in cand_rapida_gen["soste"])
-            if chiavi_gen != chiavi_conv and gen_ha_fuori_abb:
-                diff_min_abb = int(sol_a["tempo_totale_min"]) - int(cand_rapida_gen["tempo_totale_min"])
-                lbl_abb = nome_operatore or "Tesla Supercharger"
-                cand_rapida_gen["pool_rete"] = "tutte"
-                cand_rapida_gen["consenti_rabbocco_ads"] = False
-                cand_rapida_gen["operatore_keywords"] = None
-                cand_rapida_gen["avviso_copertura_op"] = None
-                if diff_min_abb <= SOGLIA_PROMOZIONE_CONVENZIONATA_MIN:
-                    if diff_min_abb >= 0:
-                        sol_a["nota_promozione_conv"] = NOTA_PROMOZIONE_CONVENZIONATA
-                        sol_a["desc_a_override"] = f"Consigliata — 100% {lbl_abb}"
-                        sol_b = cand_rapida_gen
-                        desc_b = "Alternativa più rapida ma con sosta fuori tessera/abbonamento"
-                        promozione_convenzionata_attiva = True
+    # Scelta SOLUZIONE B tra i candidati alternativi ordinati
+    if altri:
+        if ha_abbonamento_attivo and sol_a.get("n_non_conv", 0) > 0:
+            # Se A è più rapida ma fuori tessera/abbonamento (>10 min di risparmio), mostra in B la 100% convenzionata
+            conv_alt = [c for c in altri if c.get("n_non_conv", 0) == 0]
+            if conv_alt:
+                sol_b = conv_alt[0]
+                if usa_uta_conv:
+                    desc_b = "100% Convenzionata Carta UTA e+ — Costo 0,00 €"
                 else:
-                    sol_conv_b = sol_a
-                    sol_a = cand_rapida_gen
-                    sol_a["avviso_fuori_abbonamento"] = (
-                        f"⚠️ Attenzione: questa soluzione è più rapida di {diff_min_abb} min ma include almeno "
-                        f"una sosta fuori dalla rete/abbonamento '{lbl_abb}'. "
-                        f"Se preferisci usare solo colonnine 100% {lbl_abb}, consulta la SOLUZIONE B qui sotto."
-                    )
-                    sol_b = sol_conv_b
                     desc_b = f"100% Convenzionata {lbl_abb}"
-                    promozione_convenzionata_attiva = True
+                    diff_reale = int(sol_b["tempo_totale_min"]) - int(sol_a["tempo_totale_min"])
+                    if diff_reale > 0 and not sol_a.get("avviso_copertura_op"):
+                        sol_a["avviso_fuori_abbonamento"] = (
+                            f"⚠️ Attenzione: questa soluzione è più rapida di {diff_reale} min ma include almeno "
+                            f"una sosta fuori dalla rete/abbonamento '{lbl_abb}'. "
+                            f"Se preferisci usare solo colonnine 100% {lbl_abb}, consulta la SOLUZIONE B qui sotto."
+                        )
 
-    # Se A usa colonnine fuori casello (in Tutte o Solo Tesla), prova B Solo Autostrada
-    if sol_b is None and usa_fuori_casello and solo_ads:
-        cand_ads = _sim(solo_ads)
-        if cand_ads["valido"]:
-            sol_b = cand_ads
-            sol_b["pool_rete"] = "ads"
-            sol_b["consenti_rabbocco_ads"] = False
-            desc_b = "Alternativa — Solo Autostrada (zero caselli)"
+        if sol_b is None and sol_a.get("n_fuori_ads", 0) > 0:
+            ads_alt = [c for c in altri if c.get("n_fuori_ads", 0) == 0]
+            if ads_alt:
+                sol_b = ads_alt[0]
+                desc_b = "Alternativa — Solo Autostrada (zero caselli)"
 
-    # Se la rete scelta è Solo Autostrada o Solo Operatore/Tesla e A fallisce, offre comunque B su tutte le colonnine
-    if not sol_a["valido"] and rete_codice in ("ads", "tesla", "operatore"):
-        cand_tutte = _sim(all_ch)
-        if cand_tutte["valido"]:
-            sol_b = cand_tutte
-            sol_b["pool_rete"] = "tutte"
-            sol_b["consenti_rabbocco_ads"] = False
-            desc_b = "Alternativa — Tutte le colonnine veloci"
+        if sol_b is None:
+            sol_b = altri[0]
+            b_piu_rapida = int(sol_b["tempo_totale_min"]) < int(sol_a["tempo_totale_min"])
+            if b_piu_rapida and ha_abbonamento_attivo and sol_b.get("n_non_conv", 0) > 0:
+                sol_b["in_soluzione_b"] = True
+                desc_b = "Alternativa più rapida ma con sosta fuori tessera/abbonamento"
+            elif b_piu_rapida and sol_b.get("n_fuori_ads", 0) > 0 and sol_a.get("n_fuori_ads", 0) == 0:
+                desc_b = "Alternativa più rapida ma con uscita fuori casello"
+            elif sol_b.get("n_fuori_ads", 0) == 0:
+                desc_b = "Alternativa — Solo Autostrada (zero caselli)"
+            else:
+                desc_b = "Alternativa — Altra opzione di sosta"
 
-    # Altra opzione concreta escludendo le stazioni scelte in A
-    if sol_b is None and sol_a["valido"] and sol_a["soste"]:
+    # Se tutti i pool hanno prodotto lo stesso itinerario, genera un'alternativa concreta escludendo le stazioni di A
+    if sol_b is None and sol_a.get("valido") and sol_a.get("soste"):
         chiavi_a = {(s["Km"], s["Stazione"]) for s in sol_a["soste"]}
+        pool_alt_b = solo_ads if rete_codice == "ads" else all_ch
         cand_alt = _sim(
-            pool_primario,
+            pool_alt_b,
             extra_ads_rabbocco=extra_ads,
             consenti_rabbocco_ads=consenti_rabbocco_ads,
             escludi_chiavi=chiavi_a,
         )
-        if cand_alt["valido"]:
+        if cand_alt.get("valido"):
+            calcola_punteggio_itinerario(cand_alt, ha_abbonamento_attivo, _e_stazione_conv)
             sol_b = cand_alt
-            sol_b["pool_rete"] = rete_codice
+            sol_b["pool_rete"] = "ads" if rete_codice == "ads" else "tutte"
             sol_b["consenti_rabbocco_ads"] = consenti_rabbocco_ads
-            tutte_ads_b = all(s["in_ads"] for s in sol_b["soste"])
+            if ha_abbonamento_attivo and sol_b.get("n_non_conv", 0) > 0:
+                sol_b["in_soluzione_b"] = True
+            tutte_ads_b = all(s.get("in_ads") for s in sol_b.get("soste", []))
             desc_b = "Alternativa — Solo Autostrada" if tutte_ads_b else "Alternativa — Altra opzione di sosta"
         elif rete_codice == "ads":
-            # Se non esiste un'altra sequenza Solo AdS, confronta con Tutte le colonnine veloci
             cand_tutte = _sim(all_ch, escludi_chiavi=chiavi_a)
-            if cand_tutte["valido"]:
+            if cand_tutte.get("valido"):
+                calcola_punteggio_itinerario(cand_tutte, ha_abbonamento_attivo, _e_stazione_conv)
                 sol_b = cand_tutte
                 sol_b["pool_rete"] = "tutte"
                 sol_b["consenti_rabbocco_ads"] = False
+                if ha_abbonamento_attivo and sol_b.get("n_non_conv", 0) > 0:
+                    sol_b["in_soluzione_b"] = True
                 desc_b = "Alternativa — Anche fuori casello"
 
-    # In modalità 'tutte' senza filtro operatore specifico (e senza promozione convenzionata attiva), scambia A e B se B risulta più veloce
-    if (
-        rete_codice == "tutte"
-        and not operatore_keywords
-        and not promozione_convenzionata_attiva
-        and sol_a["valido"]
-        and sol_b
-        and sol_b["valido"]
-    ):
-        if (sol_b["tempo_totale_min"], len(sol_b["soste"])) < (sol_a["tempo_totale_min"], len(sol_a["soste"])):
-            sol_a, sol_b = sol_b, sol_a
-            tutte_ads_b = all(s["in_ads"] for s in sol_b["soste"])
-            desc_b = "Alternativa — Solo Autostrada" if tutte_ads_b else "Alternativa — Altra opzione"
+    # 4) Messaggio esplicativo chiaro sotto SOLUZIONE A quando si attiva un bonus convenzione e/o Autostrada
+    if sol_a.get("valido") and sol_a.get("soste"):
+        a_tutta_conv = ha_abbonamento_attivo and sol_a.get("n_non_conv", 0) == 0
+        a_tutta_ads = sol_a.get("n_fuori_ads", 0) == 0
+        alt_fuori_conv_piu_rapida = any(
+            c.get("n_non_conv", 0) > 0 and int(c["tempo_totale_min"]) < int(sol_a["tempo_totale_min"])
+            for c in altri
+        )
+        alt_fuori_ads_piu_rapida = any(
+            c.get("n_fuori_ads", 0) > 0 and int(c["tempo_totale_min"]) < int(sol_a["tempo_totale_min"])
+            for c in altri
+        )
+
+        if a_tutta_conv and a_tutta_ads:
+            if usa_uta_conv:
+                sol_a["nota_scelta_consigliata"] = (
+                    "✅ Scelta consigliata: 100% convenzionata (0,00 €) e direttamente in Autostrada senza uscire al casello"
+                )
+                sol_a["desc_a_override"] = "Consigliata — 100% Convenzionata Carta UTA e+ in Autostrada"
+            else:
+                sol_a["nota_scelta_consigliata"] = (
+                    f"✅ Scelta consigliata: 100% convenzionata ({lbl_abb}) e direttamente in Autostrada senza uscire al casello"
+                )
+                sol_a["desc_a_override"] = f"Consigliata — 100% {lbl_abb} in Autostrada"
+        elif a_tutta_conv and (usa_uta_conv or alt_fuori_conv_piu_rapida):
+            if usa_uta_conv:
+                suffisso = (
+                    " (differenza entro 10 min rispetto all'alternativa a pagamento)"
+                    if alt_fuori_conv_piu_rapida
+                    else ""
+                )
+                sol_a["nota_scelta_consigliata"] = (
+                    f"✅ Scelta consigliata: 100% convenzionata (0,00 €) con Carta Aziendale UTA e+{suffisso}"
+                )
+                sol_a["desc_a_override"] = "Consigliata — 100% Convenzionata Carta UTA e+"
+            else:
+                sol_a["nota_scelta_consigliata"] = (
+                    f"✅ Scelta consigliata: 100% convenzionata ({lbl_abb}) "
+                    f"(differenza entro 10 min rispetto all'alternativa fuori abbonamento)"
+                )
+                sol_a["desc_a_override"] = f"Consigliata — 100% {lbl_abb}"
+        elif a_tutta_ads and alt_fuori_ads_piu_rapida:
+            sol_a["nota_scelta_consigliata"] = (
+                "✅ Scelta consigliata: direttamente in Autostrada (AdS) senza uscire al casello "
+                "(differenza entro 10 min rispetto all'uscita fuori casello)"
+            )
+            sol_a["desc_a_override"] = "Consigliata — Direttamente in Autostrada (AdS)"
+        elif a_tutta_ads and rete_codice != "ads":
+            sol_a["nota_scelta_consigliata"] = (
+                "✅ Scelta consigliata: direttamente in Autostrada (AdS) senza uscire al casello"
+            )
 
     return sol_a, sol_b, desc_b
 
@@ -6055,9 +6236,10 @@ def render_riepilogo_soluzione(sol, controlli, res, colore_bordo):
         )
         return
 
-    # Banner positivo quando la soluzione 100% convenzionata/gratuita è stata promossa automaticamente a Soluzione A
-    if sol.get("nota_promozione_conv"):
-        st.success(sol["nota_promozione_conv"])
+    # Banner positivo che spiega la scelta consigliata quando si attiva un bonus convenzione / Autostrada
+    nota_consigliata = sol.get("nota_scelta_consigliata") or sol.get("nota_promozione_conv")
+    if nota_consigliata:
+        st.success(nota_consigliata)
 
     # Banner di avviso esplicito in caso di copertura insufficiente col solo operatore scelto
     if sol.get("avviso_copertura_op"):
