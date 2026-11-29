@@ -2435,6 +2435,7 @@ def simula_piano_viaggio(
     priorita_keywords=None,
     pref_sosta_ar="auto",
     mostra_nota_pref_ar=True,
+    usa_autostrada=True,
 ):
     """
     Calcola un piano completo di soste garantendo:
@@ -2638,13 +2639,19 @@ def simula_piano_viaggio(
         return target, False
 
     def valuta_lista(lista_stazioni):
-        """Calcola metriche di ricarica, tempo e Jolly garantito per ogni stazione raggiungibile."""
+        """Calcola metriche di ricarica, tempo, penalità fuori casello (+10 min) e Jolly garantito."""
         out = []
         for c in lista_stazioni:
             arr_pct = curr_pct - (c["Km"] - curr_km) / km_per_pct
             charge_to, chiude_viaggio = calcola_target_sosta(c, arr_pct)
             min_ric = calcola_minuti_ricarica(auto_cfg, arr_pct, charge_to, c["eff_kw"])
             jolly = trova_jolly(c, arr_pct)
+            costo_reale = min_ric + c["detour_min"]
+            pen_fuori_ads = (
+                PENALITA_FUORI_AUTOSTRADA_MIN
+                if (usa_autostrada and not bool(c.get("in_ads")))
+                else 0
+            )
             out.append(
                 {
                     "stazione": c,
@@ -2652,7 +2659,8 @@ def simula_piano_viaggio(
                     "charge_to": charge_to,
                     "chiude": chiude_viaggio,
                     "min_ric": min_ric,
-                    "costo_tempo": min_ric + c["detour_min"],
+                    "costo_tempo": costo_reale,
+                    "costo_tempo_sel": costo_reale + pen_fuori_ads,
                     "jolly": jolly,
                 }
             )
@@ -2767,6 +2775,22 @@ def simula_piano_viaggio(
             for c in pool
             if curr_km + 3.0 < c["Km"] <= min(limite_superiore_km, max_reach_km)
         ]
+
+        # Se l'itinerario usa l'Autostrada e la soglia desiderata supera il 10%, estende la ricerca
+        # fino ai successivi 70 km (mantenendo almeno il 10% di batteria residua di sicurezza)
+        # per includere eventuali Aree di Servizio Autostradali (AdS) ed evitare uscite al casello.
+        if usa_autostrada and p_target_col > 10.0 and not forza_sosta_finale_andata:
+            max_reach_ads_10 = curr_km + max(0.0, (curr_pct - 10.0) * km_per_pct)
+            km_limite_ads_est = min(limite_superiore_km, max_reach_ads_10, max_reach_km + 70.0)
+            if km_limite_ads_est > max_reach_km + 0.5:
+                reach_ads_estese = [
+                    c
+                    for c in pool
+                    if c.get("in_ads")
+                    and max_reach_km < c["Km"] <= km_limite_ads_est
+                ]
+                if reach_ads_estese:
+                    reach = reach + reach_ads_estese
 
         # Se con una soglia p_target_col alta non ci sono colonnine raggiungibili, allarga fino al 5% d'emergenza
         if not reach and p_target_col > 5.0:
@@ -2963,19 +2987,62 @@ def simula_piano_viaggio(
                 )
 
             else:
-                # Viaggio Veloce / Diretto: sfrutta la finestra ideale vicino al target con Jolly garantito
+                # Viaggio Veloce / Diretto: applica +10 min di penalità alle stazioni fuori casello (costo_tempo_sel)
+                # per preferire le Aree di Servizio Autostradali (AdS) rispetto all'uscita al casello
                 chiudono = [v for v in fascia_utile if v["chiude"]]
                 if chiudono:
                     scelta = min(
                         chiudono,
-                        key=lambda v: (v["costo_tempo"], not v["stazione"]["in_ads"], -v["stazione"]["eff_kw"], v["arr_pct"]),
+                        key=lambda v: (
+                            v["costo_tempo_sel"],
+                            not v["stazione"]["in_ads"],
+                            -v["stazione"]["eff_kw"],
+                            v["arr_pct"],
+                        ),
                     )
                 else:
                     scelta = min(
                         fascia_utile,
                         key=lambda v: (
-                            v["costo_tempo"] - (v["stazione"]["Km"] - curr_km) * 0.14,
+                            v["costo_tempo_sel"] - (v["stazione"]["Km"] - curr_km) * 0.14,
                             not v["stazione"]["in_ads"],
+                            -v["stazione"]["eff_kw"],
+                            v["arr_pct"],
+                        ),
+                    )
+
+            # Priorità alle Aree di Servizio Autostradali (AdS) sulle uscite al casello:
+            # se la stazione scelta è fuori casello (con itinerario autostradale e non pranzo fuori casello),
+            # verifica se entro i successivi 70 km lungo l'autostrada esiste un'AdS raggiungibile con >= 10%
+            # di batteria residua e punteggio equivalente o migliore (con +10 min di penalità fuori casello).
+            if (
+                usa_autostrada
+                and stile_codice != "pranzo"
+                and scelta is not None
+                and not bool(scelta["stazione"].get("in_ads"))
+                and valutazioni_attive
+            ):
+                km_scelta_fc = float(scelta["stazione"]["Km"])
+                cand_ads_avanti = [
+                    v
+                    for v in valutazioni_attive
+                    if bool(v["stazione"].get("in_ads"))
+                    and km_scelta_fc < float(v["stazione"]["Km"]) <= km_scelta_fc + 70.0
+                    and float(v["arr_pct"]) >= 10.0
+                    and (not scelta["chiude"] or v["chiude"])
+                    and float(v["costo_tempo_sel"]) <= float(scelta["costo_tempo_sel"])
+                ]
+                if cand_ads_avanti:
+                    ads_con_jolly_av = [
+                        v for v in cand_ads_avanti
+                        if v["jolly"] is not None and v["jolly"].get("livello", 3) <= 2
+                    ]
+                    pool_ads_pref = ads_con_jolly_av if ads_con_jolly_av else cand_ads_avanti
+                    scelta = min(
+                        pool_ads_pref,
+                        key=lambda v: (
+                            not v["chiude"],
+                            v["costo_tempo_sel"],
                             -v["stazione"]["eff_kw"],
                             v["arr_pct"],
                         ),
@@ -3254,6 +3321,7 @@ def genera_soluzioni_confronto(
     nome_operatore=None,
     carta_uta_attiva=False,
     pref_sosta_ar="auto",
+    usa_autostrada=True,
 ):
     """
     Genera e ordina in modo unificato e deterministico SOLUZIONE A (Consigliata) e SOLUZIONE B (Alternativa)
@@ -3281,6 +3349,7 @@ def genera_soluzioni_confronto(
             colonnine_jolly_pool=all_ch,
             pref_sosta_ar=pref_sosta_ar if pref_ar_override is None else pref_ar_override,
             mostra_nota_pref_ar=mostra_nota_ar,
+            usa_autostrada=usa_autostrada,
             **extra_kwargs,
         )
 
@@ -7276,6 +7345,7 @@ with tab_viaggio:
                                 nome_operatore=nome_operatore,
                                 carta_uta_attiva=carta_uta_eff,
                                 pref_sosta_ar=pref_sosta_ar_codice,
+                                usa_autostrada=True,
                             )
                             sol_b, _, _ = genera_soluzioni_confronto(
                                 all_ch=all_ch_b,
@@ -7297,6 +7367,7 @@ with tab_viaggio:
                                 nome_operatore=nome_operatore,
                                 carta_uta_attiva=carta_uta_eff,
                                 pref_sosta_ar=pref_sosta_ar_codice,
+                                usa_autostrada=False,
                             )
 
                             kwh_a = round((tot_km_a / 100.0) * cons_eff, 1)
@@ -7360,6 +7431,7 @@ with tab_viaggio:
                                 nome_operatore=nome_operatore,
                                 carta_uta_attiva=carta_uta_eff,
                                 pref_sosta_ar=pref_sosta_ar_codice,
+                                usa_autostrada=(not evita_auto),
                             )
                             tipo_txt = "🚗 Senza Autostrada (Statali)" if evita_auto else "🛣️ Con Autostrada"
                             sol_a["tipo_strada"] = tipo_txt
