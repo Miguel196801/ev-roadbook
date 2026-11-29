@@ -1765,6 +1765,10 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
             and any(op in t_low for op in OPERATORI_FAST_IT_NOTI)
         )
 
+        # Esclude sempre colonnine AC lente (< 50 kW), bici e Destination Charger dal pianificatore di viaggio
+        if 0 < kw < 50:
+            continue
+
         # Esclude colonnine bici, Destination Charger lenti e colonnine AC lente in viaggio
         if is_dest or is_bike or (not is_dc and not is_tesla and not is_brand_hpc and not is_ads_fast and not is_operatore_it_fallback):
             continue
@@ -1866,13 +1870,17 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
             item["stalls"] = 1
             route_c.append(item)
 
+    route_dc_veloci = []
     for r in route_c:
         r["kw"] = normalizza_kw_ads_hpc(r["kw"], True, r["Stazione"], bool(r["in_ads"]))
         r["Potenza"] = formatta_potenza(r["kw"], True, r["stalls"])
         r["eff_kw"] = stima_kw_effettivi(r["kw"], True, r["Stazione"], r["in_ads"])
         r["Maps"] = url_gmaps_stazione(r["Stazione"], r["lat"], r["lon"])
+        # Garanzia assoluta: lungo il percorso solo colonnine DC veloci (>= 50 kW)
+        if float(r["eff_kw"]) >= 50.0:
+            route_dc_veloci.append(r)
 
-    return route_c
+    return route_dc_veloci
 
 
 CITTA_NODI_ITALIA = (
@@ -7744,10 +7752,20 @@ with tab_zona:
         )
     _, op_zona_kw = estrai_info_operatore(op_zona_scelto, op_zona_custom)
 
-    f1, f2, f3 = st.columns(3)
-    solo_fast_z = f1.checkbox("⚡ Solo Fast/HPC", value=False, key="flt_zona_fast")
-    con_food_z = f2.checkbox("🍽️ Vicino Ristorante", value=False, key="flt_zona_food")
-    con_mall_z = f3.checkbox("🛒 Vicino Centro Comm.", value=False, key="flt_zona_mall")
+    def _on_toggle_solo_fast():
+        if st.session_state.get("flt_zona_fast"):
+            st.session_state["flt_zona_lente"] = False
+
+    def _on_toggle_solo_lente():
+        if st.session_state.get("flt_zona_lente"):
+            st.session_state["flt_zona_fast"] = False
+
+    f1, f2 = st.columns(2)
+    solo_fast_z = f1.checkbox("⚡ Solo Fast/HPC", value=False, key="flt_zona_fast", on_change=_on_toggle_solo_fast)
+    solo_lente_z = f2.checkbox("🐢 Solo Lente / AC", value=False, key="flt_zona_lente", on_change=_on_toggle_solo_lente)
+    f3, f4 = st.columns(2)
+    con_food_z = f3.checkbox("🍽️ Vicino Ristorante", value=False, key="flt_zona_food")
+    con_mall_z = f4.checkbox("🛒 Vicino Centro Comm.", value=False, key="flt_zona_mall")
 
     if st.button("🔍 Cerca Colonnine", type="primary", use_container_width=True, key="btn_cerca_zona"):
         if not db:
@@ -7801,23 +7819,36 @@ with tab_zona:
             d
             for d in zres["stazioni"]
             if (not solo_fast_z or classifica_fascia_potenza(d) in ("hyper", "hpc", "fast"))
+            and (not solo_lente_z or classifica_fascia_potenza(d) == "lenta")
             and (not con_food_z or d["has_food"] == 1)
             and (not con_mall_z or d["has_mall"] == 1)
             and match_operatore_kw(d, op_zona_kw)
         ]
 
         if filtrate_z:
-            hyper_z = sorted(
-                [d for d in filtrate_z if classifica_fascia_potenza(d) == "hyper"],
-                key=lambda x: x["Distanza"],
+            hyper_z = (
+                sorted(
+                    [d for d in filtrate_z if classifica_fascia_potenza(d) == "hyper"],
+                    key=lambda x: x["Distanza"],
+                )
+                if not solo_lente_z
+                else []
             )
-            hpc_z = sorted(
-                [d for d in filtrate_z if classifica_fascia_potenza(d) == "hpc"],
-                key=lambda x: x["Distanza"],
+            hpc_z = (
+                sorted(
+                    [d for d in filtrate_z if classifica_fascia_potenza(d) == "hpc"],
+                    key=lambda x: x["Distanza"],
+                )
+                if not solo_lente_z
+                else []
             )
-            fast_z = sorted(
-                [d for d in filtrate_z if classifica_fascia_potenza(d) == "fast"],
-                key=lambda x: x["Distanza"],
+            fast_z = (
+                sorted(
+                    [d for d in filtrate_z if classifica_fascia_potenza(d) == "fast"],
+                    key=lambda x: x["Distanza"],
+                )
+                if not solo_lente_z
+                else []
             )
             lente_z = (
                 sorted(
