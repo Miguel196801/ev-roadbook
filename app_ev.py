@@ -3658,7 +3658,8 @@ def genera_soluzioni_confronto(
                     sol_b["in_soluzione_b"] = True
                 desc_b = "Alternativa — Anche fuori casello"
 
-    # 4) Messaggio esplicativo chiaro sotto SOLUZIONE A quando si attiva un bonus convenzione e/o Autostrada
+    # 4) Metadati sintetici per il riassunto in alto e il titolo della SOLUZIONE A
+    sol_a["ha_abbonamento_attivo"] = bool(ha_abbonamento_attivo)
     if sol_a.get("valido") and sol_a.get("soste"):
         a_tutta_conv = ha_abbonamento_attivo and sol_a.get("n_non_conv", 0) == 0
         a_tutta_ads = sol_a.get("n_fuori_ads", 0) == 0
@@ -3672,43 +3673,19 @@ def genera_soluzioni_confronto(
         )
 
         if a_tutta_conv and a_tutta_ads:
-            if usa_uta_conv:
-                sol_a["nota_scelta_consigliata"] = (
-                    "✅ Scelta consigliata: 100% convenzionata (0,00 €) e direttamente in Autostrada senza uscire al casello"
-                )
-                sol_a["desc_a_override"] = "Consigliata — 100% Convenzionata Carta UTA e+ in Autostrada"
-            else:
-                sol_a["nota_scelta_consigliata"] = (
-                    f"✅ Scelta consigliata: 100% convenzionata ({lbl_abb}) e direttamente in Autostrada senza uscire al casello"
-                )
-                sol_a["desc_a_override"] = f"Consigliata — 100% {lbl_abb} in Autostrada"
+            sol_a["desc_a_override"] = (
+                "Consigliata — 100% Convenzionata Carta UTA e+ in Autostrada"
+                if usa_uta_conv
+                else f"Consigliata — 100% {lbl_abb} in Autostrada"
+            )
         elif a_tutta_conv and (usa_uta_conv or alt_fuori_conv_piu_rapida):
-            if usa_uta_conv:
-                suffisso = (
-                    " (differenza entro 10 min rispetto all'alternativa a pagamento)"
-                    if alt_fuori_conv_piu_rapida
-                    else ""
-                )
-                sol_a["nota_scelta_consigliata"] = (
-                    f"✅ Scelta consigliata: 100% convenzionata (0,00 €) con Carta Aziendale UTA e+{suffisso}"
-                )
-                sol_a["desc_a_override"] = "Consigliata — 100% Convenzionata Carta UTA e+"
-            else:
-                sol_a["nota_scelta_consigliata"] = (
-                    f"✅ Scelta consigliata: 100% convenzionata ({lbl_abb}) "
-                    f"(differenza entro 10 min rispetto all'alternativa fuori abbonamento)"
-                )
-                sol_a["desc_a_override"] = f"Consigliata — 100% {lbl_abb}"
+            sol_a["desc_a_override"] = (
+                "Consigliata — 100% Convenzionata Carta UTA e+"
+                if usa_uta_conv
+                else f"Consigliata — 100% {lbl_abb}"
+            )
         elif a_tutta_ads and alt_fuori_ads_piu_rapida:
-            sol_a["nota_scelta_consigliata"] = (
-                "✅ Scelta consigliata: direttamente in Autostrada (AdS) senza uscire al casello "
-                "(differenza entro 10 min rispetto all'uscita fuori casello)"
-            )
             sol_a["desc_a_override"] = "Consigliata — Direttamente in Autostrada (AdS)"
-        elif a_tutta_ads and rete_codice != "ads":
-            sol_a["nota_scelta_consigliata"] = (
-                "✅ Scelta consigliata: direttamente in Autostrada (AdS) senza uscire al casello"
-            )
 
     return sol_a, sol_b, desc_b
 
@@ -4494,6 +4471,53 @@ def render_banner_verdetto(sol_a, res, sol_b=None):
         nomi = ", ".join(html.escape(s["Stazione"]) for s in soste_tratta)
         return f"{len(soste_tratta)} soste per ~{min_tot} min (+{kwh_tot} kWh) presso <strong>{nomi}</strong> ({km_info})"
 
+    # Riga compatta di conferma su convenzione / Area di Servizio Autostradale (solo se ci sono soste)
+    riga_conferma_sosta = ""
+    if n_soste > 0:
+        ha_abb_banner = bool(
+            sol_a.get("ha_abbonamento_attivo")
+            or res.get("carta_uta_attiva")
+            or res.get("rete_codice") in ("operatore", "tesla")
+            or sol_a.get("operatore_keywords")
+        )
+        tutta_conv_banner = False
+        if ha_abb_banner:
+            op_kw_a = sol_a.get("operatore_keywords")
+            if res.get("carta_uta_attiva") and (not op_kw_a or op_kw_a == KEYWORDS_RETI_UTA):
+                tutta_conv_banner = all(stazione_convenzionata_uta(s) for s in soste_a)
+            elif op_kw_a:
+                tutta_conv_banner = all(match_operatore_kw(s, op_kw_a) for s in soste_a)
+            elif res.get("rete_codice") == "tesla":
+                tutta_conv_banner = all(
+                    bool(s.get("is_tesla"))
+                    or ("tesla" in str(s.get("Stazione", "")).lower())
+                    or ("supercharger" in str(s.get("Stazione", "")).lower())
+                    for s in soste_a
+                )
+            else:
+                tutta_conv_banner = int(sol_a.get("n_non_conv", 1)) == 0
+
+        tutta_ads_banner = all(bool(s.get("in_ads")) for s in soste_a)
+        if tutta_conv_banner and tutta_ads_banner:
+            testo_conf = "✅ Sosta 100% convenzionata / in abbonamento e direttamente in Autostrada senza uscire al casello"
+            colore_conf = "#34D399"
+        elif tutta_conv_banner:
+            testo_conf = "✅ Sosta 100% convenzionata / in abbonamento"
+            colore_conf = "#34D399"
+        elif tutta_ads_banner:
+            testo_conf = "🛣️ Sosta direttamente in Autostrada senza uscire al casello"
+            colore_conf = "#93C5FD"
+        else:
+            testo_conf = ""
+            colore_conf = "#34D399"
+
+        if testo_conf:
+            riga_conferma_sosta = (
+                f'<div style="margin-top:6px; font-size:0.84rem; font-weight:600; color:{colore_conf};">'
+                f'{html.escape(testo_conf)}'
+                f'</div>'
+            )
+
     if res["andata_ritorno"]:
         soste_andata = [s for s in soste_a if not s.get("e_ritorno")]
         soste_ritorno = [s for s in soste_a if s.get("e_ritorno")]
@@ -4502,6 +4526,7 @@ def render_banner_verdetto(sol_a, res, sol_b=None):
             f'font-size:0.88rem; color:#F1F5F9; line-height:1.55;">'
             f'<div>➡️ <strong>Andata:</strong> {_riassunto_tratta_telegrafico(soste_andata, solo_andata=False, is_ritorno=False)}</div>'
             f'<div>⬅️ <strong>Ritorno:</strong> {_riassunto_tratta_telegrafico(soste_ritorno, solo_andata=False, is_ritorno=True)}</div>'
+            f'{riga_conferma_sosta}'
             f'</div>'
         )
     else:
@@ -4509,6 +4534,7 @@ def render_banner_verdetto(sol_a, res, sol_b=None):
             f'<div style="margin-top:9px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.10); '
             f'font-size:0.88rem; color:#F1F5F9; line-height:1.55;">'
             f'<div>➡️ <strong>Andata:</strong> {_riassunto_tratta_telegrafico(soste_a, solo_andata=True, is_ritorno=False)}</div>'
+            f'{riga_conferma_sosta}'
             f'</div>'
         )
 
@@ -6304,11 +6330,6 @@ def render_riepilogo_soluzione(sol, controlli, res, colore_bordo):
             unsafe_allow_html=True,
         )
         return
-
-    # Banner positivo che spiega la scelta consigliata quando si attiva un bonus convenzione / Autostrada
-    nota_consigliata = sol.get("nota_scelta_consigliata") or sol.get("nota_promozione_conv")
-    if nota_consigliata:
-        st.success(nota_consigliata)
 
     # Banner di avviso esplicito in caso di copertura insufficiente col solo operatore scelto
     if sol.get("avviso_copertura_op"):
