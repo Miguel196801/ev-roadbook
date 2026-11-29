@@ -185,6 +185,19 @@ OPERATORI_FAST_IT_NOTI = (
     "duferco",
     "acea",
 )
+OPERATORI_HPC_ADS_NOTI = (
+    "be charge",
+    "becharge",
+    "plenitude",
+    "ewiva",
+    "ionity",
+    "enel x",
+    "enelx",
+    "enel",
+    "electrip",
+    "iplanet",
+    "porsche",
+)
 
 AUTO_KIA_ENIRO = "🚙 Kia e-Niro Evolution 2020 (64 kWh)"
 AUTO_TESLA_MY = "🏎️ Tesla Model Y Performance 2023 (75 kWh)"
@@ -901,6 +914,23 @@ def formatta_durata(minuti_totali):
     return f"{resto}m"
 
 
+def normalizza_kw_ads_hpc(kw, is_dc, titolo, in_ads):
+    """
+    Normalizza la potenza (kW) quando il tag numerico su OSM manca o è <= 75 kW:
+    - Free To X -> 300 kW HPC
+    - Colonnina DC dentro un'Area di Servizio Autostradale (in_ads) di un grande operatore autostradale
+      (Be Charge, Plenitude, Ewiva, Ionity, Enel X, Electrip, IPLANET, Porsche) -> 150 kW HPC.
+    """
+    kw_int = int(kw or 0)
+    t_low = str(titolo or "").lower()
+    if ("free to x" in t_low or "freetox" in t_low or "free-to-x" in t_low) and kw_int <= 75:
+        return 300
+    if bool(is_dc) and bool(in_ads) and kw_int <= 75:
+        if any(op in t_low for op in OPERATORI_HPC_ADS_NOTI):
+            return 150
+    return kw_int
+
+
 def formatta_potenza(kw, is_dc, stalls=1):
     """Restituisce un'etichetta di potenza sempre esplicita e leggibile."""
     kw_int = int(kw or 0)
@@ -923,8 +953,9 @@ def formatta_potenza(kw, is_dc, stalls=1):
 
 def stima_kw_effettivi(kw, is_dc, titolo, in_ads):
     """Stima la potenza erogabile in kW quando il tag OSM non riporta il valore esatto."""
-    if kw and kw > 0:
-        return float(kw)
+    kw_norm = normalizza_kw_ads_hpc(kw, is_dc, titolo, in_ads)
+    if kw_norm and kw_norm > 0:
+        return float(kw_norm)
     t_low = titolo.lower()
     if any(b in t_low for b in BRAND_HPC_NOTI):
         return 250.0
@@ -1210,12 +1241,13 @@ def _scegli_nome_poi_migliore(nome_a, nome_b, fallback_nome):
 
 
 @st.cache_resource
-def load_chargers_db(db_mtime=0.0, filtro_ver=3):
+def load_chargers_db(db_mtime=0.0, filtro_ver=4):
     """
     Carica il database locale colonnine_it.json gestendo il formato a 8 campi
     [lat, lon, title, kw, is_dc, food_name, mall_name, in_ads] e la retrocompatibilità
     con record a 7 o 5 campi, escludendo sempre le prese per biciclette/e-bike e
-    correggendo le stazioni Free To X senza tag kW (o <= 75 kW) a 300 kW HPC.
+    normalizzando le stazioni Free To X (300 kW HPC) e le colonnine DC in Area di Servizio
+    di grandi operatori autostradali senza tag kW o <= 75 kW (150 kW HPC).
     """
     _ = (db_mtime, filtro_ver)
     db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "colonnine_it.json")
@@ -1246,10 +1278,10 @@ def load_chargers_db(db_mtime=0.0, filtro_ver=3):
             continue
         kw_int = int(kw or 0)
         is_dc_int = int(is_dc or 0)
-        t_low_db = titolo_str.lower()
-        # Tutte le stazioni Free To X autostradali sono HPC da 300-400 kW
-        if ("free to x" in t_low_db or "freetox" in t_low_db) and kw_int <= 75:
-            kw_int = 300
+        in_ads_eff_db = bool(in_ads_db == 1) or e_nome_area_di_servizio(titolo_str.lower())
+        kw_norm_db = normalizza_kw_ads_hpc(kw_int, bool(is_dc_int), titolo_str, in_ads_eff_db)
+        if kw_norm_db > kw_int:
+            kw_int = kw_norm_db
             is_dc_int = 1
         normalizzati.append(
             (
@@ -1637,8 +1669,10 @@ def cerca_colonnine_zona(db, centro_lat, centro_lon, raggio_km=10.0):
             dest_c.append(item)
 
     for d in dest_c:
+        in_ads_d = bool(d.get("in_ads")) or e_nome_area_di_servizio(str(d["Stazione"]).lower())
+        d["kw"] = normalizza_kw_ads_hpc(d["kw"], bool(d["is_dc"]), d["Stazione"], in_ads_d)
         d["Potenza"] = formatta_potenza(d["kw"], bool(d["is_dc"]), d["stalls"])
-        d["eff_kw"] = stima_kw_effettivi(d["kw"], bool(d["is_dc"]), d["Stazione"], bool(d.get("in_ads")))
+        d["eff_kw"] = stima_kw_effettivi(d["kw"], bool(d["is_dc"]), d["Stazione"], in_ads_d)
         d["Maps"] = url_gmaps_stazione(d["Stazione"], d["lat"], d["lon"])
 
     return dest_c
@@ -1657,15 +1691,17 @@ def trova_colonnina_piu_vicina(db, centro_lat, centro_lon):
             t_low = titolo.lower()
             is_tesla = ("tesla" in t_low or "supercharger" in t_low) and ("destination" not in t_low)
             dc_flag = int(is_dc or is_tesla or kw >= 50)
+            in_ads_vic = bool(int(_in_ads_db or 0) == 1) or e_nome_area_di_servizio(t_low)
+            kw_vic = normalizza_kw_ads_hpc(kw, bool(dc_flag), titolo, in_ads_vic)
             migliore = {
                 "lat": lat,
                 "lon": lon,
                 "Stazione": titolo,
-                "kw": kw,
+                "kw": kw_vic,
                 "is_dc": dc_flag,
                 "food_name": food_name,
                 "mall_name": mall_name,
-                "Potenza": formatta_potenza(kw, bool(dc_flag), 1),
+                "Potenza": formatta_potenza(kw_vic, bool(dc_flag), 1),
                 "Distanza": round(dist, 1),
                 "Maps": url_gmaps_stazione(titolo, lat, lon),
             }
@@ -1814,6 +1850,7 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
             route_c.append(item)
 
     for r in route_c:
+        r["kw"] = normalizza_kw_ads_hpc(r["kw"], True, r["Stazione"], bool(r["in_ads"]))
         r["Potenza"] = formatta_potenza(r["kw"], True, r["stalls"])
         r["eff_kw"] = stima_kw_effettivi(r["kw"], True, r["Stazione"], r["in_ads"])
         r["Maps"] = url_gmaps_stazione(r["Stazione"], r["lat"], r["lon"])
@@ -6476,7 +6513,7 @@ if not st.session_state.get("operatore_configurato", False):
 
 _db_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "colonnine_it.json")
 _db_mtime = os.path.getmtime(_db_file) if os.path.exists(_db_file) else 0.0
-db = load_chargers_db(_db_mtime, filtro_ver=3)
+db = load_chargers_db(_db_mtime, filtro_ver=4)
 
 # Inizializzazione stato sessione (benvenuto pulito all'apertura / dopo F5)
 if st.session_state.pop("reset_nuovo_viaggio", False):
