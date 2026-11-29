@@ -458,9 +458,14 @@ def inietta_stile_dark():
     st.markdown(
         """
 <style>
-html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], .main {
+html, body, .stApp,
+[data-testid="stApp"],
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"],
+.main {
     background-color: #131722 !important;
     color: #E6EDF3 !important;
+    position: relative !important;
     overflow-y: auto !important;
     overflow-x: hidden !important;
     height: auto !important;
@@ -471,7 +476,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], 
 }
 .block-container {
     padding-top: 2.5rem !important;
-    padding-bottom: 120px !important;
+    padding-bottom: 150px !important;
     max-width: 760px !important;
 }
 h1, h2, h3, h4, p, label, span, .stMarkdown {
