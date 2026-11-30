@@ -496,31 +496,50 @@ html, body, .stApp,
 h1, h2, h3, h4, p, label, span, .stMarkdown {
     color: #E6EDF3;
 }
-/* Tab principali compatti stile dark */
+/* Tab principali chiaramente separati come 3 pulsanti distinti stile dark */
+[data-testid="stTabs"] [data-baseweb="tab-list"],
 [data-testid="stTabs"] [role="tablist"] {
-    background-color: #1E222D;
-    border: 1px solid #2A2E39;
-    border-radius: 12px;
-    padding: 4px;
-    gap: 6px;
-    margin-bottom: 12px;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: space-between !important;
+    gap: 12px !important;
+    background-color: transparent !important;
+    border: none !important;
+    border-bottom: none !important;
+    padding: 4px 0 8px 0 !important;
+    margin-bottom: 14px !important;
 }
+[data-testid="stTabs"] [data-baseweb="tab"],
 [data-testid="stTabs"] button[role="tab"] {
-    flex: 1;
-    border-radius: 9px !important;
-    padding: 0.55rem 0.75rem !important;
-    color: #94A3B8 !important;
+    flex: 1 1 0% !important;
+    min-width: 140px !important;
+    justify-content: center !important;
+    text-align: center !important;
+    border-radius: 10px !important;
+    padding: 0.62rem 0.95rem !important;
+    margin: 0 !important;
+    color: #CBD5E1 !important;
     font-weight: 700 !important;
     font-size: 0.92rem !important;
-    border: none !important;
-    background: transparent !important;
+    background-color: #1E222D !important;
+    border: 1px solid #334155 !important;
+    transition: all 0.15s ease !important;
 }
+[data-testid="stTabs"] [data-baseweb="tab"]:hover,
+[data-testid="stTabs"] button[role="tab"]:hover {
+    border-color: #60A5FA !important;
+    background-color: #252B3B !important;
+    color: #F8FAFC !important;
+}
+[data-testid="stTabs"] [data-baseweb="tab"][aria-selected="true"],
 [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
-    background: rgba(16, 185, 129, 0.18) !important;
+    background: rgba(16, 185, 129, 0.20) !important;
     color: #34D399 !important;
-    border: 1px solid rgba(16, 185, 129, 0.35) !important;
+    border: 1.5px solid #10B981 !important;
+    box-shadow: 0 2px 10px rgba(16, 185, 129, 0.18) !important;
 }
-[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+[data-testid="stTabs"] [data-baseweb="tab-highlight"],
+[data-testid="stTabs"] [data-baseweb="tab-border"] {
     display: none !important;
 }
 /* Input, selectbox e campi numerici su sfondo scuro ad alto contrasto (compatibile anche con tema chiaro Cloud) */
@@ -6909,6 +6928,9 @@ def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", de
           border: 1px solid #2A2E39;
           background: #131722;
         }}
+        .leaflet-tile-pane {{
+          filter: brightness(0.90) contrast(1.05);
+        }}
         .leaflet-popup-content-wrapper {{
           background: #1E222D;
           color: #E6EDF3;
@@ -6977,10 +6999,9 @@ def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", de
             zoomControl: true
           }}).setView([42.45, 12.55], 6);
 
-          L.tileLayer("https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png", {{
-            attribution: "&copy; OpenStreetMap &copy; CARTO",
-            subdomains: "abcd",
-            maxZoom: 18
+          L.tileLayer("https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png", {{
+            attribution: "&copy; OpenStreetMap contributors",
+            maxZoom: 19
           }}).addTo(map);
 
           var renderer = L.canvas({{ padding: 0.5 }});
@@ -6996,9 +7017,9 @@ def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", de
 
           if (traccia && traccia.length >= 2) {{
             var poly = L.polyline(traccia, {{
-              color: "#38BDF8",
-              weight: 4,
-              opacity: 0.85
+              color: "#2563EB",
+              weight: 5,
+              opacity: 0.9
             }}).addTo(map);
             bounds.extend(poly.getBounds());
 
@@ -7319,7 +7340,7 @@ st.markdown(
 tab_viaggio, tab_zona, tab_rete_it = st.tabs([
     "🗺️ Pianifica Viaggio",
     "📍 Cerca Colonnine",
-    "🇮🇹 Mappa Rete Italia",
+    "🌐 Mappa Rete Italia",
 ])
 
 # ==============================================================================
