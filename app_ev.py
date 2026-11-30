@@ -4967,7 +4967,7 @@ def render_card_colonnina_generica(item, mostra_km=False, km1_offset=0.0, dest_n
         )
         righe.append(
             f'<div class="ev-kv"><span class="ev-k">Accesso</span>'
-            f'<span class="ev-v">{html.escape(item["Note"])}</span></div>'
+            f'<span class="ev-v">{html.escape(str(item.get("Note") or ("In Autostrada (AdS)" if item.get("in_ads") else "Lungo la strada / Fuori casello")))}</span></div>'
         )
     else:
         tipo_txt = (
@@ -4975,10 +4975,17 @@ def render_card_colonnina_generica(item, mostra_km=False, km1_offset=0.0, dest_n
             if is_hyper
             else ("🚀 Ultra-Fast / HPC" if is_hpc else ("🔌 Fast DC" if is_fast else "🐢 Lenta / AC"))
         )
-        righe.append(
-            f'<div class="ev-kv"><span class="ev-k">Distanza dal punto cercato</span>'
-            f'<span class="ev-v">{item["Distanza"]:.1f} km</span></div>'
-        )
+        if item.get("Distanza") is not None:
+            righe.append(
+                f'<div class="ev-kv"><span class="ev-k">Distanza dal punto cercato</span>'
+                f'<span class="ev-v">{float(item["Distanza"]):.1f} km</span></div>'
+            )
+        else:
+            pos_it_txt = "🛣️ In Autostrada (AdS)" if item.get("in_ads") else "📍 Su rete stradale / urbana"
+            righe.append(
+                f'<div class="ev-kv"><span class="ev-k">Posizione</span>'
+                f'<span class="ev-v">{pos_it_txt} ({float(item["lat"]):.4f}, {float(item["lon"]):.4f})</span></div>'
+            )
         righe.append(
             f'<div class="ev-kv"><span class="ev-k">Tipologia</span>'
             f'<span class="ev-v">{tipo_txt}</span></div>'
