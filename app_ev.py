@@ -180,6 +180,7 @@ OPERATORI_FAST_IT_NOTI = (
     "be charge",
     "plenitude",
     "neogy",
+    "alperia",
     "a2a",
     "powy",
     "duferco",
@@ -263,6 +264,7 @@ KEYWORDS_RETI_UTA = (
     "becharge",
     "a2a",
     "neogy",
+    "alperia",
     "duferco",
     "electrip",
     "tesla",
@@ -307,7 +309,7 @@ OPERATORI_OPZIONI = [
     "⚡ Ewiva",
     "⚡ Free To X",
     "⚡ Ionity",
-    "🏔️ Neogy",
+    "🏔️ Neogy / Alperia",
     "🔴 Tesla Supercharger",
     "✍️ Altro (scrivi nome marchio)",
 ]
@@ -321,7 +323,7 @@ OPERATORI_ZONA_OPZIONI = [
     "⚡ Ewiva",
     "⚡ Free To X",
     "⚡ Ionity",
-    "🏔️ Neogy",
+    "🏔️ Neogy / Alperia",
     "🔴 Tesla Supercharger",
     "✍️ Altro (scrivi nome marchio)",
 ]
@@ -333,7 +335,7 @@ OPERATORI_KEYWORDS = {
     "⚡ Ewiva": ("Ewiva", ("ewiva",)),
     "⚡ Free To X": ("Free To X", ("free to x", "freetox", "free-to-x")),
     "⚡ Ionity": ("Ionity", ("ionity",)),
-    "🏔️ Neogy": ("Neogy", ("neogy",)),
+    "🏔️ Neogy / Alperia": ("Neogy / Alperia", ("neogy", "alperia", "dolomiti energia")),
     "🔴 Tesla Supercharger": ("Tesla Supercharger", ("tesla", "supercharger")),
 }
 
@@ -1592,15 +1594,39 @@ def url_gmaps_viaggio_multi_tappa(origine, destinazione, soste_tratta):
     return url + "&travelmode=driving"
 
 
+def _quota_autostrada_rotta_osrm(rt):
+    """Calcola la frazione (0.0–1.0) della rotta OSRM percorsa su tratti autostradali (es. A4, A22, A27)."""
+    dist_tot = float(rt.get("distance") or 0.0)
+    if dist_tot <= 0.0:
+        return 0.0
+    dist_auto = 0.0
+    for leg in rt.get("legs", []) or []:
+        for step in leg.get("steps", []) or []:
+            d_step = float(step.get("distance") or 0.0)
+            if d_step <= 0.0:
+                continue
+            ref = str(step.get("ref") or "")
+            nome = str(step.get("name") or "").lower()
+            if re.search(r"\bA\d{1,2}\b", ref) or "autostrada" in nome:
+                dist_auto += d_step
+    return min(1.0, dist_auto / dist_tot)
+
+
 @st.cache_data(ttl=3600)
-def ottieni_rotte_osrm(p1, p2):
-    """Richiede le rotte stradali a OSRM usando la chiamata standard con alternatives=true."""
+def ottieni_rotte_osrm(p1, p2, ver_osrm=2):
+    """Richiede le rotte stradali a OSRM (alternatives=true, steps=true) con quota autostradale per rotta."""
+    _ = ver_osrm
     lat1, lon1 = p1
     lat2, lon2 = p2
     url = f"{URL_OSRM_BASE}{lon1},{lat1};{lon2},{lat2}"
     resp = requests.get(
         url,
-        params={"overview": "full", "geometries": "polyline", "alternatives": "true"},
+        params={
+            "overview": "full",
+            "geometries": "polyline",
+            "alternatives": "true",
+            "steps": "true",
+        },
         timeout=20,
     )
     resp.raise_for_status()
@@ -1610,26 +1636,49 @@ def ottieni_rotte_osrm(p1, p2):
         return []
     risultati = []
     for rt in routes:
-        risultati.append((polyline.decode(rt["geometry"]), round(rt["duration"] / 60.0)))
+        risultati.append(
+            (
+                polyline.decode(rt["geometry"]),
+                round(rt["duration"] / 60.0),
+                _quota_autostrada_rotta_osrm(rt),
+            )
+        )
     return risultati
 
 
 def calcola_percorso_osrm(p1, p2, evita_autostrade=False):
     """
     Restituisce (coords, durata_min, stima_locale_statale).
-    In modalità 'evita_autostrade', usa routes[1] se OSRM fornisce un'alternativa,
-    altrimenti segnala stima_locale_statale=True per il calcolo locale statale/extraurbano.
+    - In modalità 'Con Autostrada' (evita_autostrade=False): se OSRM propone alternative entro 15 min
+      dalla rotta più veloce e una ha una quota autostradale nettamente superiore (+15% o più,
+      es. A22+A4 rispetto a passi dolomitici/statali come Cortina), seleziona quella realmente autostradale.
+    - In modalità 'Evita Autostrade' (evita_autostrade=True): se OSRM fornisce almeno 2 rotte,
+      sceglie quella con la minor quota autostradale; altrimenti attiva stima_locale_statale=True.
     """
     routes = ottieni_rotte_osrm(p1, p2)
     if not routes:
         return None
     if evita_autostrade:
         if len(routes) >= 2:
-            coords, dur = routes[1]
-            return coords, dur, False
-        coords, dur = routes[0]
+            # Sceglie l'alternativa con minor percentuale di autostrada
+            scelta_stat = min(routes, key=lambda r: (round(r[2], 2), r[1]))
+            return scelta_stat[0], scelta_stat[1], False
+        coords, dur, _ = routes[0]
         return coords, dur, True
-    coords, dur = routes[0]
+
+    if len(routes) >= 2:
+        dur_min_best = min(r[1] for r in routes)
+        base_quota = routes[0][2]
+        cand_autostrada = [
+            r
+            for r in routes
+            if r[1] <= dur_min_best + 15 and r[2] >= base_quota + 0.15
+        ]
+        if cand_autostrada:
+            scelta_auto = max(cand_autostrada, key=lambda r: (r[2], -r[1]))
+            return scelta_auto[0], scelta_auto[1], False
+
+    coords, dur, _ = routes[0]
     return coords, dur, False
 
 
@@ -6692,6 +6741,336 @@ def render_pannello_registro_accessi(current_user):
         )
 
 
+@st.cache_data
+def raggruppa_colonnine_italia(_db, db_mtime=0.0, ver_mappa=1):
+    """
+    Raggruppa per stazione (entro ~100 m con griglia spaziale veloce) tutte le colonnine
+    del database italiano per una visualizzazione fluida sulla Mappa Rete Italia.
+    """
+    _ = (db_mtime, ver_mappa)
+    if not _db:
+        return []
+
+    cell_lat = 0.0012  # ~133 m
+    cell_lon = 0.0016  # ~125 m
+    griglia = {}
+    stazioni = []
+
+    for lat, lon, titolo, kw, is_dc, has_food, has_mall, food_name, mall_name, in_ads_db in _db:
+        if e_colonnina_ebike(titolo):
+            continue
+        t_low = titolo.lower()
+        is_dest = "destination" in t_low
+        is_tesla = ("tesla" in t_low or "supercharger" in t_low) and not is_dest
+        is_brand_hpc = any(b in t_low for b in BRAND_HPC_NOTI) and not is_dest
+        dc_flag = int(is_dc or is_tesla or is_brand_hpc or kw >= 50)
+        in_ads_flag = bool(int(in_ads_db or 0) == 1) or e_nome_area_di_servizio(t_low)
+
+        cx = int(math.floor(lat / cell_lat))
+        cy = int(math.floor(lon / cell_lon))
+        idx_trovato = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for idx_ex in griglia.get((cx + dx, cy + dy), ()):
+                    ex = stazioni[idx_ex]
+                    if haversine_km(lat, lon, ex["lat"], ex["lon"]) <= 0.10:
+                        idx_trovato = idx_ex
+                        break
+                if idx_trovato is not None:
+                    break
+            if idx_trovato is not None:
+                break
+
+        if idx_trovato is not None:
+            ex = stazioni[idx_trovato]
+            ex["stalls"] += 1
+            ex["kw"] = max(ex["kw"], int(kw or 0))
+            ex["is_dc"] = max(ex["is_dc"], dc_flag)
+            ex["is_tesla"] = bool(ex["is_tesla"] or is_tesla)
+            ex["in_ads"] = bool(ex["in_ads"] or in_ads_flag)
+            ex["has_food"] = max(ex["has_food"], has_food)
+            ex["has_mall"] = max(ex["has_mall"], has_mall)
+            ex["food_name"] = _scegli_nome_poi_migliore(ex["food_name"], food_name, FALLBACK_FOOD_NAME)
+            ex["mall_name"] = _scegli_nome_poi_migliore(ex["mall_name"], mall_name, FALLBACK_MALL_NAME)
+            if "Colonnina Ricarica" in ex["Stazione"] and "Colonnina Ricarica" not in titolo:
+                ex["Stazione"] = titolo
+        else:
+            idx_new = len(stazioni)
+            stazioni.append(
+                {
+                    "lat": round(float(lat), 5),
+                    "lon": round(float(lon), 5),
+                    "Stazione": titolo,
+                    "kw": int(kw or 0),
+                    "is_dc": dc_flag,
+                    "is_tesla": is_tesla,
+                    "in_ads": in_ads_flag,
+                    "stalls": 1,
+                    "has_food": has_food,
+                    "has_mall": has_mall,
+                    "food_name": food_name,
+                    "mall_name": mall_name,
+                }
+            )
+            griglia.setdefault((cx, cy), []).append(idx_new)
+
+    for s in stazioni:
+        s["kw"] = normalizza_kw_ads_hpc(s["kw"], bool(s["is_dc"]), s["Stazione"], bool(s["in_ads"]))
+        s["Potenza"] = formatta_potenza(s["kw"], bool(s["is_dc"]), s["stalls"])
+        s["eff_kw"] = stima_kw_effettivi(s["kw"], bool(s["is_dc"]), s["Stazione"], bool(s["in_ads"]))
+        s["fascia"] = classifica_fascia_potenza(s)
+        s["Maps"] = url_gmaps_stazione(s["Stazione"], s["lat"], s["lon"])
+    return stazioni
+
+
+def filtra_stazioni_per_scelta_operatore(stazioni, scelta_operatore, operatore_custom=""):
+    """Filtra una lista di colonnine in base all'operatore/abbonamento scelto (incluse Carta UTA e Tesla)."""
+    if not stazioni:
+        return []
+    if scelta_operatore == OPZIONE_CARTA_UTA:
+        return [s for s in stazioni if stazione_convenzionata_uta(s)]
+    nome_op, kw_op = estrai_info_operatore(scelta_operatore, operatore_custom)
+    if not kw_op:
+        return list(stazioni)
+    if nome_op and "tesla" in nome_op.lower():
+        return [
+            s
+            for s in stazioni
+            if (bool(s.get("is_tesla")) or match_operatore_kw(s, kw_op))
+            and ("destination" not in str(s.get("Stazione", "")).lower())
+        ]
+    return [s for s in stazioni if match_operatore_kw(s, kw_op)]
+
+
+def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", dest_nome="", altezza=470):
+    """
+    Renderizza una mappa interattiva Leaflet Dark Mode (Canvas ad alte prestazioni)
+    con pin colorati per fascia di potenza, popup cliccabili + link Google Maps
+    ed eventuale tracciato del percorso A -> B.
+    """
+    punti_js = []
+    for s in stazioni:
+        fascia = s.get("fascia") or classifica_fascia_potenza(s)
+        punti_js.append(
+            {
+                "lat": round(float(s["lat"]), 5),
+                "lon": round(float(s["lon"]), 5),
+                "n": str(s.get("Stazione", "Colonnina")),
+                "p": str(s.get("Potenza", "")),
+                "f": fascia,
+                "ads": bool(s.get("in_ads")),
+                "km": round(float(s["Km"]), 1) if "Km" in s and s["Km"] is not None else None,
+                "u": str(s.get("Maps") or url_gmaps_stazione(s.get("Stazione", ""), s["lat"], s["lon"])),
+            }
+        )
+
+    traccia_js = []
+    if coords_percorso and len(coords_percorso) >= 2:
+        passo = max(1, len(coords_percorso) // 320)
+        for idx in range(0, len(coords_percorso), passo):
+            la, lo = coords_percorso[idx]
+            traccia_js.append([round(float(la), 5), round(float(lo), 5)])
+        la_end, lo_end = coords_percorso[-1]
+        if traccia_js[-1] != [round(float(la_end), 5), round(float(lo_end), 5)]:
+            traccia_js.append([round(float(la_end), 5), round(float(lo_end), 5)])
+
+    payload_punti = json.dumps(punti_js, ensure_ascii=False).replace("</", "<\\/")
+    payload_traccia = json.dumps(traccia_js, ensure_ascii=False).replace("</", "<\\/")
+    orig_js = json.dumps(str(orig_nome or "Partenza (A)"), ensure_ascii=False).replace("</", "<\\/")
+    dest_js = json.dumps(str(dest_nome or "Arrivo (B)"), ensure_ascii=False).replace("</", "<\\/")
+
+    html_mappa = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+      <style>
+        html, body {{
+          margin: 0;
+          padding: 0;
+          width: 100%;
+          height: 100%;
+          background: #131722;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }}
+        #ev-map {{
+          width: 100%;
+          height: {altezza - 4}px;
+          border-radius: 12px;
+          border: 1px solid #2A2E39;
+          background: #131722;
+        }}
+        .leaflet-popup-content-wrapper {{
+          background: #1E222D;
+          color: #E6EDF3;
+          border: 1px solid #334155;
+          border-radius: 10px;
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+        }}
+        .leaflet-popup-tip {{
+          background: #1E222D;
+        }}
+        .ev-pop-title {{
+          font-weight: 700;
+          font-size: 13px;
+          color: #F8FAFC;
+          margin-bottom: 4px;
+          line-height: 1.3;
+        }}
+        .ev-pop-meta {{
+          font-size: 12px;
+          color: #CBD5E1;
+          margin-bottom: 6px;
+          line-height: 1.4;
+        }}
+        .ev-pop-btn {{
+          display: inline-block;
+          background: #2563EB;
+          color: #FFFFFF !important;
+          text-decoration: none;
+          padding: 5px 10px;
+          border-radius: 6px;
+          font-size: 11.5px;
+          font-weight: 700;
+        }}
+        .ev-legend {{
+          background: rgba(19, 23, 34, 0.9);
+          border: 1px solid #2A2E39;
+          border-radius: 8px;
+          padding: 6px 9px;
+          color: #CBD5E1;
+          font-size: 11px;
+          line-height: 1.55;
+        }}
+        .ev-dot {{
+          display: inline-block;
+          width: 9px;
+          height: 9px;
+          border-radius: 50%;
+          margin-right: 5px;
+          vertical-align: middle;
+        }}
+      </style>
+    </head>
+    <body>
+      <div id="ev-map"></div>
+      <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+      <script>
+        (function() {{
+          var punti = {payload_punti};
+          var traccia = {payload_traccia};
+          var origNome = {orig_js};
+          var destNome = {dest_js};
+
+          var map = L.map("ev-map", {{
+            preferCanvas: true,
+            scrollWheelZoom: false,
+            zoomControl: true
+          }}).setView([42.45, 12.55], 6);
+
+          L.tileLayer("https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png", {{
+            attribution: "&copy; OpenStreetMap &copy; CARTO",
+            subdomains: "abcd",
+            maxZoom: 18
+          }}).addTo(map);
+
+          var renderer = L.canvas({{ padding: 0.5 }});
+          var bounds = L.latLngBounds([]);
+
+          function escHtml(s) {{
+            return String(s || "")
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/"/g, "&quot;");
+          }}
+
+          if (traccia && traccia.length >= 2) {{
+            var poly = L.polyline(traccia, {{
+              color: "#38BDF8",
+              weight: 4,
+              opacity: 0.85
+            }}).addTo(map);
+            bounds.extend(poly.getBounds());
+
+            var pStart = traccia[0];
+            var pEnd = traccia[traccia.length - 1];
+            L.circleMarker(pStart, {{
+              renderer: renderer,
+              radius: 7,
+              fillColor: "#10B981",
+              color: "#FFFFFF",
+              weight: 2,
+              fillOpacity: 1
+            }}).addTo(map).bindPopup('<div class="ev-pop-title">🟢 Partenza: ' + escHtml(origNome) + '</div>');
+
+            L.circleMarker(pEnd, {{
+              renderer: renderer,
+              radius: 7,
+              fillColor: "#EF4444",
+              color: "#FFFFFF",
+              weight: 2,
+              fillOpacity: 1
+            }}).addTo(map).bindPopup('<div class="ev-pop-title">🏁 Arrivo: ' + escHtml(destNome) + '</div>');
+          }}
+
+          var colori = {{
+            "hyper": "#F59E0B",
+            "hpc": "#10B981",
+            "fast": "#3B82F6",
+            "lenta": "#94A3B8"
+          }};
+
+          punti.forEach(function(pt) {{
+            var col = colori[pt.f] || "#3B82F6";
+            var rad = (pt.f === "hyper" || pt.f === "hpc") ? 6 : (pt.f === "fast" ? 5 : 4);
+            var m = L.circleMarker([pt.lat, pt.lon], {{
+              renderer: renderer,
+              radius: rad,
+              fillColor: col,
+              color: "#0F172A",
+              weight: 1.2,
+              fillOpacity: 0.92
+            }}).addTo(map);
+
+            var meta = escHtml(pt.p);
+            if (pt.ads) meta += "<br/>🛣️ In Autostrada (AdS)";
+            if (pt.km !== null && pt.km !== undefined) meta += "<br/>📏 Al Km " + pt.km + " lungo il percorso";
+            var popHtml =
+              '<div class="ev-pop-title">' + escHtml(pt.n) + '</div>' +
+              '<div class="ev-pop-meta">' + meta + '</div>' +
+              '<a class="ev-pop-btn" href="' + escHtml(pt.u) + '" target="_blank" rel="noopener noreferrer">📍 Apri su Google Maps</a>';
+            m.bindPopup(popHtml);
+            if (!traccia || traccia.length < 2) {{
+              bounds.extend([pt.lat, pt.lon]);
+            }}
+          }});
+
+          if (bounds.isValid()) {{
+            map.fitBounds(bounds, {{ padding: [26, 26], maxZoom: 13 }});
+          }}
+
+          var legend = L.control({{ position: "bottomright" }});
+          legend.onAdd = function() {{
+            var div = L.DomUtil.create("div", "ev-legend");
+            div.innerHTML =
+              '<div><span class="ev-dot" style="background:#F59E0B;"></span>Hyper (&ge;400 kW)</div>' +
+              '<div><span class="ev-dot" style="background:#10B981;"></span>HPC (150–399 kW)</div>' +
+              '<div><span class="ev-dot" style="background:#3B82F6;"></span>Fast DC (50–149 kW)</div>' +
+              '<div><span class="ev-dot" style="background:#94A3B8;"></span>Lente / AC</div>';
+            return div;
+          }};
+          legend.addTo(map);
+        }})();
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_mappa, height=altezza)
+
+
 # ==============================================================================
 # INTERFACCIA PRINCIPALE
 # ==============================================================================
@@ -6814,7 +7193,7 @@ if not st.session_state.get("operatore_configurato", False):
         "⚡ Ewiva",
         "⚡ Free To X",
         "⚡ Ionity",
-        "🏔️ Neogy",
+        "🏔️ Neogy / Alperia",
         "🔴 Tesla Supercharger",
         "✍️ Altro marchio...",
     ]
@@ -6823,6 +7202,8 @@ if not st.session_state.get("operatore_configurato", False):
         idx_onb_default = opzioni_onboarding.index("🔴 Tesla Supercharger")
     elif utente_onb_low == "raffaele":
         idx_onb_default = opzioni_onboarding.index(OPZIONE_CARTA_UTA)
+    elif utente_onb_low == "chiara":
+        idx_onb_default = opzioni_onboarding.index("🏔️ Neogy / Alperia")
     else:
         idx_onb_default = 0
     scelta_onb = st.selectbox(
@@ -6927,10 +7308,11 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Due modalità principali in alto
-tab_viaggio, tab_zona = st.tabs([
+# Tre modalità principali in alto
+tab_viaggio, tab_zona, tab_rete_it = st.tabs([
     "🗺️ Pianifica Viaggio",
     "📍 Cerca Colonnine",
+    "🇮🇹 Mappa Rete Italia",
 ])
 
 # ==============================================================================
@@ -7651,24 +8033,41 @@ with tab_viaggio:
             if res["all_ch"]:
                 km1_esp = float(res.get("km1", 0.0)) if res.get("andata_ritorno") else 0.0
                 dest_esp = res.get("dest", "")
-                st.caption(f"Totale colonnine Fast/HPC rilevate lungo il percorso: {len(res['all_ch'])}")
+                op_attivo_esp = st.session_state.get("sel_operatore", OPERATORI_OPZIONI[0])
+                op_custom_esp = st.session_state.get("inp_operatore_custom", "")
+                solo_op_esp = False
+                if op_attivo_esp != OPERATORI_OPZIONI[0]:
+                    solo_op_esp = st.checkbox(
+                        f"🎯 Mostra solo colonnine di: {op_attivo_esp}",
+                        value=False,
+                        key="chk_esperto_solo_op",
+                    )
+                lista_esp = (
+                    filtra_stazioni_per_scelta_operatore(res["all_ch"], op_attivo_esp, op_custom_esp)
+                    if solo_op_esp
+                    else res["all_ch"]
+                )
+                st.caption(f"Totale colonnine Fast/HPC rilevate lungo il percorso: {len(lista_esp)}")
 
                 def _chiave_ord_esperto(ch):
                     e_rit = 1 if "Ritorno" in str(ch.get("Tratta", "")) else 0
                     return (e_rit, float(ch.get("Km", 0.0)))
 
                 hyper_list = sorted(
-                    [ch for ch in res["all_ch"] if classifica_fascia_potenza(ch) == "hyper"],
+                    [ch for ch in lista_esp if classifica_fascia_potenza(ch) == "hyper"],
                     key=_chiave_ord_esperto,
                 )
                 hpc_list = sorted(
-                    [ch for ch in res["all_ch"] if classifica_fascia_potenza(ch) == "hpc"],
+                    [ch for ch in lista_esp if classifica_fascia_potenza(ch) == "hpc"],
                     key=_chiave_ord_esperto,
                 )
                 fast_list = sorted(
-                    [ch for ch in res["all_ch"] if classifica_fascia_potenza(ch) not in ("hyper", "hpc")],
+                    [ch for ch in lista_esp if classifica_fascia_potenza(ch) not in ("hyper", "hpc")],
                     key=_chiave_ord_esperto,
                 )
+
+                if not lista_esp:
+                    st.info("Nessuna colonnina dell'operatore/abbonamento selezionato lungo questo percorso.")
 
                 if hyper_list:
                     with st.expander(f"⚡ Hyper-Fast (>= 400 kW) — {len(hyper_list)} stazioni", expanded=True):
@@ -7912,6 +8311,257 @@ with tab_zona:
                 unsafe_allow_html=True,
             )
 
+# ==============================================================================
+# TAB 3: MAPPA RETE ITALIA & COLONNINE OPERATORE SU PERCORSO
+# ==============================================================================
+with tab_rete_it:
+    st.markdown(
+        '<div class="ev-card" style="border-left-color:#10B981;">'
+        '<div class="ev-card-title">🇮🇹 Mappa Rete Italia &amp; Verifica Operatore su Percorso</div>'
+        '<div class="ev-card-sub" style="margin-top:4px;">'
+        'Esplora sulla mappa tutte le colonnine italiane di un operatore (es. Tesla, Free To X, Ionity, Carta UTA e+) '
+        'oppure verifica subito quali colonnine del tuo abbonamento si trovano tra Partenza e Arrivo.'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    vista_rete = st.radio(
+        "Cosa vuoi visualizzare?",
+        [
+            "🇮🇹 Mappa Italia per Operatore",
+            "🛣️ Colonnine Operatore su Percorso (A → B)",
+        ],
+        horizontal=True,
+        key="rad_vista_rete_it",
+    )
+
+    # Default operatore coerente con il profilo collegato (o con la scelta dell'onboarding)
+    _utente_tab3_low = str(current_user or "").strip().lower()
+    _op_pref_tab3 = st.session_state.get("sel_operatore") or st.session_state.get("default_operatore")
+    if _op_pref_tab3 not in OPERATORI_OPZIONI:
+        if _utente_tab3_low in UTENTI_TESLA:
+            _op_pref_tab3 = "🔴 Tesla Supercharger"
+        elif _utente_tab3_low == "raffaele":
+            _op_pref_tab3 = OPZIONE_CARTA_UTA
+        elif _utente_tab3_low == "chiara":
+            _op_pref_tab3 = "🏔️ Neogy / Alperia"
+        else:
+            _op_pref_tab3 = OPERATORI_OPZIONI[0]
+    _idx_op_tab3 = OPERATORI_OPZIONI.index(_op_pref_tab3)
+
+    if vista_rete.startswith("🇮🇹"):
+        op_mappa_it = st.selectbox(
+            "🏢 Operatore / Abbonamento da mostrare sulla mappa",
+            OPERATORI_OPZIONI,
+            index=_idx_op_tab3,
+            key="sel_mappa_it_op",
+        )
+        op_mappa_custom = ""
+        if "Altro" in op_mappa_it:
+            op_mappa_custom = st.text_input(
+                "Scrivi il nome dell'operatore / marchio",
+                placeholder="Es. Electra, Alperia, A2A, Duferco, FastWay...",
+                key="inp_mappa_it_op_custom",
+            )
+        if op_mappa_it == OPZIONE_CARTA_UTA:
+            st.caption(NOTA_CARTA_UTA_UI)
+
+        c_mf1, c_mf2 = st.columns(2)
+        mappa_solo_fast = c_mf1.checkbox(
+            "⚡ Solo Fast / HPC (≥ 50 kW)",
+            value=True,
+            key="chk_mappa_it_fast",
+        )
+        mappa_solo_ads = c_mf2.checkbox(
+            "🛣️ Solo in Autostrada (AdS)",
+            value=False,
+            key="chk_mappa_it_ads",
+        )
+
+        if not db:
+            st.error("File colonnine_it.json non trovato nella cartella dell'app.")
+        else:
+            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=1)
+            filtrate_it = filtra_stazioni_per_scelta_operatore(tutte_it, op_mappa_it, op_mappa_custom)
+            if mappa_solo_fast:
+                filtrate_it = [s for s in filtrate_it if s["fascia"] in ("hyper", "hpc", "fast")]
+            if mappa_solo_ads:
+                filtrate_it = [s for s in filtrate_it if s.get("in_ads")]
+
+            n_tot_it = len(filtrate_it)
+            n_hyp_it = sum(1 for s in filtrate_it if s["fascia"] == "hyper")
+            n_hpc_it = sum(1 for s in filtrate_it if s["fascia"] == "hpc")
+            n_fst_it = sum(1 for s in filtrate_it if s["fascia"] == "fast")
+            n_ac_it = sum(1 for s in filtrate_it if s["fascia"] == "lenta")
+
+            st.markdown(
+                f'<div class="ev-info-box" style="margin-bottom:8px;">'
+                f'📍 <strong>{n_tot_it} stazioni</strong> in Italia '
+                f'(⚡ Hyper: {n_hyp_it} • 🚀 HPC: {n_hpc_it} • 🔌 Fast DC: {n_fst_it}'
+                f'{f" • 🐢 AC: {n_ac_it}" if not mappa_solo_fast else ""}) — '
+                f'tocca un punto sulla mappa per dettagli e link Google Maps.'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            if filtrate_it:
+                render_mappa_leaflet_italia(filtrate_it, altezza=470)
+                with st.expander(f"📋 Elenco testuale stazioni ({n_tot_it})", expanded=False):
+                    filtro_testo_it = st.text_input(
+                        "🔎 Filtra per nome / città / autostrada",
+                        placeholder="Es. Verona, A22, Brennero, Milano...",
+                        key="inp_mappa_it_search",
+                    ).strip().lower()
+                    elenco_it = (
+                        [s for s in filtrate_it if filtro_testo_it in str(s["Stazione"]).lower()]
+                        if filtro_testo_it
+                        else filtrate_it
+                    )
+                    elenco_it = sorted(elenco_it, key=lambda x: (-float(x["eff_kw"]), str(x["Stazione"]).lower()))
+                    if not elenco_it:
+                        st.info("Nessuna stazione corrisponde al filtro testuale.")
+                    else:
+                        if len(elenco_it) > 40:
+                            st.caption(f"Mostrate le prime 40 stazioni su {len(elenco_it)} (usa il filtro testo sopra per restringere).")
+                        for item in elenco_it[:40]:
+                            render_card_colonnina_generica(item, mostra_km=False)
+            else:
+                st.warning("Nessuna stazione trovata in Italia con i filtri selezionati.")
+
+    else:
+        # Vista B: Solo colonnine del mio operatore/abbonamento lungo un percorso A -> B
+        c_p1, c_p2 = st.columns(2)
+        orig_mp = c_p1.text_input(
+            "Partenza (A)",
+            placeholder="Es. Preganziol",
+            key="inp_mp_orig",
+        )
+        dest_mp = c_p2.text_input(
+            "Arrivo (B)",
+            placeholder="Es. Bressanone",
+            key="inp_mp_dest",
+        )
+
+        op_mp = st.selectbox(
+            "🏢 Operatore / Abbonamento da verificare lungo il percorso",
+            OPERATORI_OPZIONI,
+            index=_idx_op_tab3,
+            key="sel_mp_op",
+        )
+        op_mp_custom = ""
+        if "Altro" in op_mp:
+            op_mp_custom = st.text_input(
+                "Scrivi il nome dell'operatore / marchio",
+                placeholder="Es. Electra, Alperia, A2A, Duferco...",
+                key="inp_mp_op_custom",
+            )
+        if op_mp == OPZIONE_CARTA_UTA:
+            st.caption(NOTA_CARTA_UTA_UI)
+
+        c_mpf1, c_mpf2 = st.columns(2)
+        mp_solo_ads = c_mpf1.checkbox(
+            "🛣️ Solo in Autostrada (AdS)",
+            value=False,
+            key="chk_mp_ads",
+        )
+        mp_evita_auto = c_mpf2.checkbox(
+            "🚗 Evita Autostrade (Statali)",
+            value=False,
+            key="chk_mp_no_auto",
+        )
+
+        if st.button("🔍 Cerca Colonnine sul Percorso", type="primary", use_container_width=True, key="btn_mp_cerca"):
+            if not db:
+                st.error("File colonnine_it.json non trovato nella cartella dell'app.")
+            elif not orig_mp.strip() or not dest_mp.strip():
+                st.warning("Inserisci sia Partenza (A) sia Arrivo (B).")
+            else:
+                with st.spinner("Calcolo percorso e ricerca colonnine lungo la strada..."):
+                    g1_mp = geocode(orig_mp.strip())
+                    g2_mp = geocode(dest_mp.strip())
+                    if not g1_mp or not g2_mp:
+                        st.error("Località di partenza o arrivo non trovata. Prova a specificare meglio città o provincia.")
+                    else:
+                        rt_mp = calcola_percorso_osrm(
+                            (g1_mp[0], g1_mp[1]),
+                            (g2_mp[0], g2_mp[1]),
+                            evita_autostrade=mp_evita_auto,
+                        )
+                        if not rt_mp:
+                            st.error("Impossibile calcolare il percorso stradale tramite OSRM.")
+                        else:
+                            coords_mp, dur_mp, stima_stat_mp = rt_mp
+                            if stima_stat_mp:
+                                dur_mp = int(round(dur_mp * 1.32))
+                            pts_mp, km_tot_mp = costruisci_tracciato(coords_mp)
+                            col_tratta_mp = analizza_colonnine_tratta(
+                                db,
+                                pts_mp,
+                                "Percorso",
+                                offset_km=0.0,
+                                evita_autostrade=mp_evita_auto,
+                                km_min=1.0,
+                            )
+                            st.session_state["mappa_percorso_res"] = {
+                                "orig": orig_mp.strip(),
+                                "dest": dest_mp.strip(),
+                                "km_tot": round(km_tot_mp, 1),
+                                "dur_min": int(dur_mp),
+                                "evita_auto": bool(mp_evita_auto),
+                                "coords": coords_mp,
+                                "colonnine_tutte": col_tratta_mp,
+                            }
+
+        if "mappa_percorso_res" in st.session_state:
+            mpres = st.session_state["mappa_percorso_res"]
+            col_filtrate_mp = filtra_stazioni_per_scelta_operatore(
+                mpres["colonnine_tutte"],
+                op_mp,
+                op_mp_custom,
+            )
+            if mp_solo_ads:
+                col_filtrate_mp = [c for c in col_filtrate_mp if c.get("in_ads")]
+            col_filtrate_mp = sorted(col_filtrate_mp, key=lambda x: float(x.get("Km", 0.0)))
+
+            nome_op_disp = (
+                op_mp_custom.strip()
+                if ("Altro" in op_mp and op_mp_custom.strip())
+                else op_mp
+            )
+            st.markdown(
+                f'<div class="ev-info-box" style="margin-top:6px; margin-bottom:8px;">'
+                f'🛣️ <strong>{html.escape(mpres["orig"])} → {html.escape(mpres["dest"])}</strong> • '
+                f'{mpres["km_tot"]:.0f} km • ~{formatta_durata(mpres["dur_min"])} • '
+                f'<strong>{len(col_filtrate_mp)} colonnine trovate</strong> per <em>{html.escape(nome_op_disp)}</em>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            render_mappa_leaflet_italia(
+                col_filtrate_mp,
+                coords_percorso=mpres["coords"],
+                orig_nome=mpres["orig"],
+                dest_nome=mpres["dest"],
+                altezza=450,
+            )
+
+            if col_filtrate_mp:
+                st.markdown(f"#### ⚡ Colonnine lungo il percorso ordinate per Km ({len(col_filtrate_mp)})")
+                for ch_mp in col_filtrate_mp:
+                    render_card_colonnina_generica(
+                        ch_mp,
+                        mostra_km=True,
+                        km1_offset=0.0,
+                        dest_nome=mpres["dest"],
+                    )
+            else:
+                st.warning(
+                    f"Nessuna colonnina veloce di **{nome_op_disp}** trovata entro 3 km lungo questo percorso"
+                    f"{' (con filtro Solo in Autostrada attivo)' if mp_solo_ads else ''}. "
+                    f"Prova a togliere il filtro Solo Autostrada oppure seleziona un altro operatore."
+                )
+
 # Calcolatore compatto di risparmio annuale Elettrica vs Termica in fondo alla pagina
 render_calcolatore_risparmio_annuale(current_user)
 
@@ -7941,6 +8591,9 @@ with _col_out_r:
             "chk_rabbocco_ads",
             "roadbook_res",
             "zona_res",
+            "mappa_percorso_res",
+            "sel_mappa_it_op",
+            "sel_mp_op",
             "mostra_cfg",
             "cfg_expanded",
             "sel_auto",
