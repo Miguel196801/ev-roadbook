@@ -252,6 +252,14 @@ STILI_GUIDA = {
 }
 
 OPZIONE_CARTA_UTA = "💳 Carta Aziendale UTA e+ (copertura >95% rete IT)"
+OPZIONE_ALPERIA_EASYCHARGE = "💳 Alperia EasyCharge Plus (0,35 € Neogy • 0,79 € Roaming)"
+TARIFFA_ALPERIA_NEOGY_KWH = 0.35
+TARIFFA_ALPERIA_ROAMING_KWH = 0.79
+KEYWORDS_ALPERIA_EASYCHARGE = ("neogy", "viafast", "alperia")
+NOTA_ALPERIA_EASYCHARGE_UI = (
+    "💳 Piano Alperia EasyCharge Plus attivo: 0,35 €/kWh su colonnine Neogy / Viafast • "
+    "0,79 €/kWh su tutti gli altri operatori in Roaming."
+)
 KEYWORDS_RETI_UTA = (
     "free to x",
     "freetox",
@@ -303,6 +311,7 @@ NOTA_PROMOZIONE_CONVENZIONATA = (
 OPERATORI_OPZIONI = [
     "🌐 Tutti gli operatori (Consigliato)",
     OPZIONE_CARTA_UTA,
+    OPZIONE_ALPERIA_EASYCHARGE,
     "⚡ Atlante",
     "🔌 Be Charge / Plenitude",
     "🔌 Enel X",
@@ -317,6 +326,7 @@ OPERATORI_OPZIONI = [
 OPERATORI_ZONA_OPZIONI = [
     "🌐 Tutti gli operatori",
     OPZIONE_CARTA_UTA,
+    OPZIONE_ALPERIA_EASYCHARGE,
     "⚡ Atlante",
     "🔌 Be Charge / Plenitude",
     "🔌 Enel X",
@@ -2239,6 +2249,14 @@ def stazione_convenzionata_uta(stazione):
     return any(kw in nome_low for kw in KEYWORDS_RETI_UTA)
 
 
+def stazione_alperia_neogy(stazione):
+    """Restituisce True se la stazione rientra nella tariffa agevolata Alperia EasyCharge Plus (Neogy / Viafast)."""
+    if not isinstance(stazione, dict):
+        return False
+    nome_low = str(stazione.get("Stazione", "")).lower()
+    return any(kw in nome_low for kw in KEYWORDS_ALPERIA_EASYCHARGE)
+
+
 def conviene_sosta_unica_oltre_80(
     auto_cfg,
     stazione,
@@ -2512,6 +2530,7 @@ def simula_piano_viaggio(
     pref_sosta_ar="auto",
     mostra_nota_pref_ar=True,
     usa_autostrada=True,
+    alperia_easycharge_attivo=False,
 ):
     """
     Calcola un piano completo di soste garantendo:
@@ -2728,6 +2747,11 @@ def simula_piano_viaggio(
                 if (usa_autostrada and not bool(c.get("in_ads")))
                 else 0
             )
+            pen_roaming_alperia = (
+                PENALITA_NON_CONVENZIONATA_MIN
+                if (alperia_easycharge_attivo and not stazione_alperia_neogy(c))
+                else 0
+            )
             out.append(
                 {
                     "stazione": c,
@@ -2736,7 +2760,7 @@ def simula_piano_viaggio(
                     "chiude": chiude_viaggio,
                     "min_ric": min_ric,
                     "costo_tempo": costo_reale,
-                    "costo_tempo_sel": costo_reale + pen_fuori_ads,
+                    "costo_tempo_sel": costo_reale + pen_fuori_ads + pen_roaming_alperia,
                     "jolly": jolly,
                 }
             )
@@ -3398,6 +3422,7 @@ def genera_soluzioni_confronto(
     carta_uta_attiva=False,
     pref_sosta_ar="auto",
     usa_autostrada=True,
+    alperia_easycharge_attivo=False,
 ):
     """
     Genera e ordina in modo unificato e deterministico SOLUZIONE A (Consigliata) e SOLUZIONE B (Alternativa)
@@ -3405,7 +3430,7 @@ def genera_soluzioni_confronto(
     1. Sicurezza e rispetto assoluto di % Minima all'Arrivo (B) e % Minima al Rientro a Casa (A).
     2. Numero minimo di soste in modalità Automatica A/R (preferisce meno soste salvo risparmio > 15 min reali).
     3. Funzione di punteggio unica (tempo_effettivo_min): +10 min virtuali per sosta fuori tessera/abbonamento
-       e +10 min virtuali per sosta fuori Autostrada (uscita al casello).
+       (o in Roaming rispetto ad Alperia Neogy/Viafast) e +10 min virtuali per sosta fuori Autostrada (uscita al casello).
     """
     def _sim(colonnine_pool, pref_ar_override=None, mostra_nota_ar=True, **extra_kwargs):
         return simula_piano_viaggio(
@@ -3426,6 +3451,7 @@ def genera_soluzioni_confronto(
             pref_sosta_ar=pref_sosta_ar if pref_ar_override is None else pref_ar_override,
             mostra_nota_pref_ar=mostra_nota_ar,
             usa_autostrada=usa_autostrada,
+            alperia_easycharge_attivo=alperia_easycharge_attivo,
             **extra_kwargs,
         )
 
@@ -3436,14 +3462,22 @@ def genera_soluzioni_confronto(
 
     # Determina se è attiva una carta aziendale o un abbonamento/rete specifica
     usa_uta_conv = bool(carta_uta_attiva and not operatore_keywords and rete_codice != "tesla")
+    usa_alperia_conv = bool(alperia_easycharge_attivo and not usa_uta_conv and not operatore_keywords and rete_codice != "tesla")
     usa_abb_conv = bool(operatore_keywords) or (rete_codice == "tesla")
-    ha_abbonamento_attivo = usa_uta_conv or usa_abb_conv
+    ha_abbonamento_attivo = usa_uta_conv or usa_alperia_conv or usa_abb_conv
     kw_abb = operatore_keywords if operatore_keywords else (("tesla", "supercharger") if rete_codice == "tesla" else None)
-    lbl_abb = "Carta UTA e+" if usa_uta_conv else (nome_operatore or "Tesla Supercharger")
+    if usa_uta_conv:
+        lbl_abb = "Carta UTA e+"
+    elif usa_alperia_conv:
+        lbl_abb = "Alperia Neogy (0,35 €/kWh)"
+    else:
+        lbl_abb = nome_operatore or "Tesla Supercharger"
 
     def _e_stazione_conv(st):
         if usa_uta_conv:
             return stazione_convenzionata_uta(st)
+        if usa_alperia_conv:
+            return stazione_alperia_neogy(st)
         if usa_abb_conv and kw_abb:
             return bool(st.get("is_tesla")) if rete_codice == "tesla" else match_operatore_kw(st, kw_abb)
         return True
@@ -3606,6 +3640,15 @@ def genera_soluzioni_confronto(
             if solo_ads:
                 pool_uta_ads = [c for c in solo_ads if stazione_convenzionata_uta(c)]
                 candidati_primari_raw.extend(_simula_con_varianti_ar(pool_uta_ads, "ads", op_kw_lbl=KEYWORDS_RETI_UTA))
+        # c2) Itinerari 100% Alperia Neogy / Viafast a 0,35 €/kWh (con priorità +10 min rispetto al Roaming)
+        if usa_alperia_conv:
+            pool_alp_all = [c for c in all_ch if stazione_alperia_neogy(c)]
+            if pool_alp_all:
+                candidati_primari_raw.extend(_simula_con_varianti_ar(pool_alp_all, "tutte", op_kw_lbl=KEYWORDS_ALPERIA_EASYCHARGE))
+            if solo_ads:
+                pool_alp_ads = [c for c in solo_ads if stazione_alperia_neogy(c)]
+                if pool_alp_ads:
+                    candidati_primari_raw.extend(_simula_con_varianti_ar(pool_alp_ads, "ads", op_kw_lbl=KEYWORDS_ALPERIA_EASYCHARGE))
         # d) Itinerari 100% su Rete Tesla o Operatore/Abbonamento specifico
         if usa_abb_conv and kw_abb:
             pool_abb_all = solo_tesla if rete_codice == "tesla" else [c for c in all_ch if match_operatore_kw(c, kw_abb)]
@@ -3923,6 +3966,7 @@ def calcola_cronologia_e_costi(sol, res):
     # Altrimenti, per chi guida una Tesla senza tariffa personalizzata manualmente, distingue automaticamente
     # tra Tesla Supercharger (0.47 €/kWh) e altri operatori veloci (0.69 €/kWh) pesando sui kWh reali.
     carta_uta_attiva = bool(res.get("carta_uta_attiva", False))
+    alperia_easycharge_attivo = bool(res.get("alperia_easycharge_attivo", False)) and (not carta_uta_attiva)
     auto_e_tesla = bool(res.get("auto_cfg", {}).get("is_tesla_car")) or (
         "tesla" in str(res.get("auto_nome", "")).lower()
     )
@@ -3930,6 +3974,7 @@ def calcola_cronologia_e_costi(sol, res):
     nota_tariffa_col = ""
     tariffa_media_col = prezzo_col
     ha_soste_non_uta = False
+    dettaglio_costi_soste = []
 
     if carta_uta_attiva:
         avviso_uta_testo = AVVISO_NON_UTA_IN_SOL_B if sol.get("in_soluzione_b") else AVVISO_NON_UTA
@@ -3969,6 +4014,43 @@ def calcola_cronologia_e_costi(sol, res):
                 nota_tariffa_col = NOTA_COSTI_CARTA_UTA
         else:
             costo_col = round(kwh_colonnine * prezzo_col, 2)
+    elif alperia_easycharge_attivo and (not tariffa_manuale):
+        # Piano Alperia EasyCharge Plus: 0,35 €/kWh su Neogy/Viafast, 0,79 €/kWh in Roaming su tutti gli altri operatori
+        kwh_neogy = 0.0
+        kwh_roaming = 0.0
+        costo_neogy = 0.0
+        costo_roaming = 0.0
+        for idx_s, s in enumerate(soste_arricchite, start=1):
+            kwh_s = max(0.0, (float(s["charge_to"]) - float(s["arr_pct"])) / 100.0 * bat_kwh)
+            if stazione_alperia_neogy(s):
+                costo_s = round(kwh_s * TARIFFA_ALPERIA_NEOGY_KWH, 2)
+                lbl_s = f"💶 Costo sosta: {costo_s:.2f} € (Alperia Neogy 0,35 €/kWh)"
+                s["tariffa_alperia_tipo"] = "neogy"
+                kwh_neogy += kwh_s
+                costo_neogy += costo_s
+            else:
+                costo_s = round(kwh_s * TARIFFA_ALPERIA_ROAMING_KWH, 2)
+                lbl_s = f"💶 Costo sosta: {costo_s:.2f} € (Alperia Roaming 0,79 €/kWh)"
+                s["tariffa_alperia_tipo"] = "roaming"
+                kwh_roaming += kwh_s
+                costo_roaming += costo_s
+            s["costo_sosta_eur"] = costo_s
+            s["etichetta_costo_sosta"] = lbl_s
+            dettaglio_costi_soste.append(f"Sosta {idx_s} ({s.get('Stazione', 'Colonnina')}): {lbl_s}")
+
+        costo_col = round(costo_neogy + costo_roaming, 2)
+        tariffa_media_col = (costo_col / kwh_colonnine) if kwh_colonnine > 0.0 else TARIFFA_ALPERIA_NEOGY_KWH
+        if kwh_neogy > 0.0 and kwh_roaming > 0.0:
+            nota_tariffa_col = (
+                f"Alperia EasyCharge Plus: {kwh_neogy:.1f} kWh Neogy (0,35 €/kWh = {costo_neogy:.2f} €) • "
+                f"{kwh_roaming:.1f} kWh Roaming (0,79 €/kWh = {costo_roaming:.2f} €)"
+            )
+        elif kwh_neogy > 0.0:
+            nota_tariffa_col = f"Alperia EasyCharge Plus: 100% Neogy / Viafast (0,35 €/kWh)"
+        elif kwh_roaming > 0.0:
+            nota_tariffa_col = f"Alperia EasyCharge Plus: Roaming su altri operatori (0,79 €/kWh)"
+        else:
+            nota_tariffa_col = "Piano Alperia EasyCharge Plus attivo (0,35 €/kWh Neogy • 0,79 €/kWh Roaming)"
     elif auto_e_tesla and (not tariffa_manuale) and soste_arricchite and kwh_colonnine > 0.0:
         kwh_suc = 0.0
         kwh_altri = 0.0
@@ -4041,6 +4123,7 @@ def calcola_cronologia_e_costi(sol, res):
         "costo_colonnine": costo_col,
         "tariffa_media_col": round(tariffa_media_col, 2),
         "nota_tariffa_col": nota_tariffa_col,
+        "dettaglio_costi_soste": dettaglio_costi_soste,
         "ha_soste_non_uta": ha_soste_non_uta,
         "costo_pedaggio": costo_pedaggio,
         "costo_totale": costo_totale,
@@ -4553,6 +4636,7 @@ def render_banner_verdetto(sol_a, res, sol_b=None):
         ha_abb_banner = bool(
             sol_a.get("ha_abbonamento_attivo")
             or res.get("carta_uta_attiva")
+            or res.get("alperia_easycharge_attivo")
             or res.get("rete_codice") in ("operatore", "tesla")
             or sol_a.get("operatore_keywords")
         )
@@ -4561,6 +4645,8 @@ def render_banner_verdetto(sol_a, res, sol_b=None):
             op_kw_a = sol_a.get("operatore_keywords")
             if res.get("carta_uta_attiva") and (not op_kw_a or op_kw_a == KEYWORDS_RETI_UTA):
                 tutta_conv_banner = all(stazione_convenzionata_uta(s) for s in soste_a)
+            elif res.get("alperia_easycharge_attivo") and (not op_kw_a or op_kw_a == KEYWORDS_ALPERIA_EASYCHARGE):
+                tutta_conv_banner = all(stazione_alperia_neogy(s) for s in soste_a)
             elif op_kw_a:
                 tutta_conv_banner = all(match_operatore_kw(s, op_kw_a) for s in soste_a)
             elif res.get("rete_codice") == "tesla":
@@ -4800,6 +4886,16 @@ def render_card_sosta(indice, sosta, res=None, km1_offset=0.0, tot_km_sol=None, 
     if sosta.get("avviso"):
         extra_html += f'<div class="ev-warn-box">{html.escape(sosta["avviso"])}</div>'
 
+    riga_costo_sosta = ""
+    if sosta.get("etichetta_costo_sosta"):
+        colore_cs = "#34D399" if sosta.get("tariffa_alperia_tipo") == "neogy" else "#FBBF24"
+        riga_costo_sosta = (
+            f'<div class="ev-kv">'
+            f'<span class="ev-k">Tariffa applicata</span>'
+            f'<span class="ev-v" style="color:{colore_cs}; font-weight:700;">{html.escape(sosta["etichetta_costo_sosta"])}</span>'
+            f'</div>'
+        )
+
     card_html = (
         f'<div class="ev-card" style="border-left-color:{colore_bordo};">'
         f'<div class="ev-card-top">'
@@ -4813,6 +4909,7 @@ def render_card_sosta(indice, sosta, res=None, km1_offset=0.0, tot_km_sol=None, 
         f'<div class="ev-kv"><span class="ev-k">Potenza stazione</span><span class="ev-v">{potenza}</span></div>'
         f'<div class="ev-kv"><span class="ev-k">Batteria (Arrivo → Ripartenza)</span><span class="ev-v">{sosta["arr_pct"]:.0f}% → {sosta["charge_to"]}%</span></div>'
         f'<div class="ev-kv"><span class="ev-k">Tempo stimato di ricarica</span><span class="ev-v">⏱️ {sosta["minuti_ricarica"]} min</span></div>'
+        f'{riga_costo_sosta}'
         f'{riga_jolly}'
         f'{righe_locali}'
         f'{extra_html}'
@@ -6051,8 +6148,9 @@ def render_calcolatore_risparmio_annuale(current_user, auto_cfg=None, guida_scel
         )
 
         # Prezzo medio pubblico di default: 0.00 €/kWh con Carta Aziendale UTA e+ (o profilo Raffaele),
-        # 0.47 €/kWh (Tesla Supercharger) per auto/utenti Tesla, altrimenti 0.65 €/kWh
+        # 0.55 €/kWh per Chiara (Alperia EasyCharge Plus), 0.47 €/kWh per auto/utenti Tesla, altrimenti 0.65 €/kWh
         e_uta_calc = (st.session_state.get("sel_operatore") == OPZIONE_CARTA_UTA) or (utente_low == "raffaele")
+        e_alperia_calc = (utente_low == "chiara") or (st.session_state.get("sel_operatore") == OPZIONE_ALPERIA_EASYCHARGE)
         e_tesla_calc = (
             bool(isinstance(cfg_eff, dict) and cfg_eff.get("is_tesla_car"))
             or ("tesla" in str(scelta_auto_calc or "").lower())
@@ -6061,6 +6159,9 @@ def render_calcolatore_risparmio_annuale(current_user, auto_cfg=None, guida_scel
         if e_uta_calc:
             default_pub = 0.0
             modo_pub = "uta"
+        elif e_alperia_calc:
+            default_pub = 0.55
+            modo_pub = "alperia_chiara"
         elif e_tesla_calc:
             default_pub = 0.47
             modo_pub = "tesla"
@@ -6486,6 +6587,14 @@ def render_riepilogo_soluzione(sol, controlli, res, colore_bordo):
         if nota_tariffa_col
         else ""
     )
+    righe_dett_soste = ""
+    for riga_cs in (sol.get("dettaglio_costi_soste") or []):
+        col_r_cs = "#34D399" if "0,35 €/kWh" in str(riga_cs) else "#FBBF24"
+        righe_dett_soste += (
+            f'<div style="font-size:0.79rem; color:{col_r_cs}; margin:-1px 0 4px 8px; line-height:1.35;">'
+            f'• {html.escape(str(riga_cs))}</div>'
+        )
+    riga_nota_tariffa = f"{riga_nota_tariffa}{righe_dett_soste}"
 
     riepilogo_html = (
         f'<div class="ev-card" style="border-left-color:{colore_bordo};">'
@@ -6855,6 +6964,8 @@ def filtra_stazioni_per_scelta_operatore(stazioni, scelta_operatore, operatore_c
         return []
     if scelta_operatore == OPZIONE_CARTA_UTA:
         return [s for s in stazioni if stazione_convenzionata_uta(s)]
+    if scelta_operatore == OPZIONE_ALPERIA_EASYCHARGE:
+        return [s for s in stazioni if stazione_alperia_neogy(s)]
     nome_op, kw_op = estrai_info_operatore(scelta_operatore, operatore_custom)
     if not kw_op:
         return list(stazioni)
@@ -7215,6 +7326,7 @@ if not st.session_state.get("operatore_configurato", False):
     opzioni_onboarding = [
         "🌐 Nessuno (usa tutte le colonnine veloci)",
         OPZIONE_CARTA_UTA,
+        OPZIONE_ALPERIA_EASYCHARGE,
         "⚡ Atlante",
         "🔌 Be Charge / Plenitude",
         "🔌 Enel X",
@@ -7231,7 +7343,7 @@ if not st.session_state.get("operatore_configurato", False):
     elif utente_onb_low == "raffaele":
         idx_onb_default = opzioni_onboarding.index(OPZIONE_CARTA_UTA)
     elif utente_onb_low == "chiara":
-        idx_onb_default = opzioni_onboarding.index("🏔️ Neogy / Alperia")
+        idx_onb_default = opzioni_onboarding.index(OPZIONE_ALPERIA_EASYCHARGE)
     else:
         idx_onb_default = 0
     scelta_onb = st.selectbox(
@@ -7244,6 +7356,13 @@ if not st.session_state.get("operatore_configurato", False):
         st.markdown(
             f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
             f'{html.escape(NOTA_CARTA_UTA_UI)}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    elif scelta_onb == OPZIONE_ALPERIA_EASYCHARGE:
+        st.markdown(
+            f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
+            f'{html.escape(NOTA_ALPERIA_EASYCHARGE_UI)}'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -7263,6 +7382,11 @@ if not st.session_state.get("operatore_configurato", False):
             rabbocco_target = False
         elif scelta_onb == OPZIONE_CARTA_UTA:
             op_target = OPZIONE_CARTA_UTA
+            op_custom_target = ""
+            rete_target = "tutte"
+            rabbocco_target = False
+        elif scelta_onb == OPZIONE_ALPERIA_EASYCHARGE:
+            op_target = OPZIONE_ALPERIA_EASYCHARGE
             op_custom_target = ""
             rete_target = "tutte"
             rabbocco_target = False
@@ -7299,11 +7423,13 @@ if st.session_state.pop("reset_nuovo_viaggio", False):
     st.session_state["cfg_expanded"] = True
     st.session_state["inp_orig"] = ""
     st.session_state["inp_dest"] = ""
-    _op_def_reset = (
-        OPZIONE_CARTA_UTA
-        if str(current_user or "").strip().lower() == "raffaele"
-        else OPERATORI_OPZIONI[0]
-    )
+    _utente_res_low = str(current_user or "").strip().lower()
+    if _utente_res_low == "raffaele":
+        _op_def_reset = OPZIONE_CARTA_UTA
+    elif _utente_res_low == "chiara":
+        _op_def_reset = OPZIONE_ALPERIA_EASYCHARGE
+    else:
+        _op_def_reset = OPERATORI_OPZIONI[0]
     st.session_state["sel_operatore"] = st.session_state.get("default_operatore", _op_def_reset)
     st.session_state["inp_operatore_custom"] = st.session_state.get("default_operatore_custom", "")
     st.session_state["rad_rete"] = st.session_state.get("default_rete", "tutte")
@@ -7393,9 +7519,13 @@ with tab_viaggio:
             # Tariffe energia modificabili (casa e colonnine veloci) per il riepilogo economico completo
             # Tariffa casa predefinita calibrata sulla bolletta reale Alperia (0.21 €/kWh) per Fabio, Elizabeth, Alessia
             utente_low_s1 = str(current_user or "").strip().lower()
-            if "sel_operatore" not in st.session_state and utente_low_s1 == "raffaele":
-                st.session_state["sel_operatore"] = OPZIONE_CARTA_UTA
-                st.session_state.setdefault("default_operatore", OPZIONE_CARTA_UTA)
+            if "sel_operatore" not in st.session_state:
+                if utente_low_s1 == "raffaele":
+                    st.session_state["sel_operatore"] = OPZIONE_CARTA_UTA
+                    st.session_state.setdefault("default_operatore", OPZIONE_CARTA_UTA)
+                elif utente_low_s1 == "chiara":
+                    st.session_state["sel_operatore"] = OPZIONE_ALPERIA_EASYCHARGE
+                    st.session_state.setdefault("default_operatore", OPZIONE_ALPERIA_EASYCHARGE)
             if utente_low_s1 in ("fabio", "elizabeth", "alessia"):
                 costo_casa_default = 0.21
             elif utente_low_s1 == "raffaele":
@@ -7403,11 +7533,19 @@ with tab_viaggio:
             else:
                 costo_casa_default = 0.25
             # Default intelligente colonnine veloci: 0.00 €/kWh con Carta Aziendale UTA e+ (o profilo Raffaele),
+            # 0.35 €/kWh base con Alperia EasyCharge Plus (auto-distinto 0.35 Neogy / 0.79 Roaming per sosta),
             # 0.47 €/kWh per auto Tesla (o profilo Tesla su auto personalizzata), 0.69 €/kWh per auto non Tesla
             # (preservando eventuali modifiche manuali dell'utente)
             carta_uta_attiva_step1 = (
                 st.session_state.get("sel_operatore") == OPZIONE_CARTA_UTA
                 or utente_low_s1 == "raffaele"
+            )
+            alperia_attiva_step1 = (
+                (not carta_uta_attiva_step1)
+                and (
+                    st.session_state.get("sel_operatore") == OPZIONE_ALPERIA_EASYCHARGE
+                    or (utente_low_s1 == "chiara" and st.session_state.get("sel_operatore") in (None, OPZIONE_ALPERIA_EASYCHARGE))
+                )
             )
             e_auto_tesla_step1 = (
                 bool(auto_cfg.get("is_tesla_car"))
@@ -7416,6 +7554,8 @@ with tab_viaggio:
             )
             if carta_uta_attiva_step1:
                 costo_col_default = 0.0
+            elif alperia_attiva_step1:
+                costo_col_default = TARIFFA_ALPERIA_NEOGY_KWH
             elif e_auto_tesla_step1:
                 costo_col_default = TARIFFA_TESLA_SUC_KWH
             else:
@@ -7447,12 +7587,14 @@ with tab_viaggio:
                 max_value=2.00,
                 step=0.01,
                 format="%.2f",
-                help="0,00 €/kWh con Carta Aziendale UTA e+ • 0,47 €/kWh Tesla Supercharger • 0,69 €/kWh altri operatori (auto-calcolato su soste miste se lasci il default).",
+                help="0,00 €/kWh UTA e+ • 0,35/0,79 €/kWh Alperia EasyCharge Plus • 0,47 €/kWh Tesla Supercharger • 0,69 €/kWh altri operatori (auto-calcolato per singola sosta se lasci il default).",
                 key="num_costo_col",
             )
             costo_col_personalizzato = abs(float(costo_col_kwh) - float(costo_col_default)) >= 0.005
             if carta_uta_attiva_step1 and (not costo_col_personalizzato) and float(costo_col_kwh) <= 0.001:
                 st.caption(f"💳 {NOTA_COSTI_CARTA_UTA}")
+            elif alperia_attiva_step1 and (not costo_col_personalizzato):
+                st.caption(NOTA_ALPERIA_EASYCHARGE_UI)
 
             stagioni_chiavi = list(STAGIONI.keys())
             idx_stagione_default = stagioni_chiavi.index(stagione_predefinita())
@@ -7647,10 +7789,18 @@ with tab_viaggio:
                 key="sel_operatore",
             )
             carta_uta_scelta = scelta_operatore == OPZIONE_CARTA_UTA
+            alperia_easycharge_scelta = scelta_operatore == OPZIONE_ALPERIA_EASYCHARGE
             if carta_uta_scelta:
                 st.markdown(
                     f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
                     f'{html.escape(NOTA_CARTA_UTA_UI)}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            elif alperia_easycharge_scelta:
+                st.markdown(
+                    f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
+                    f'{html.escape(NOTA_ALPERIA_EASYCHARGE_UI)}'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
@@ -7663,6 +7813,10 @@ with tab_viaggio:
                 )
             nome_operatore, operatore_keywords = estrai_info_operatore(scelta_operatore, operatore_custom)
             carta_uta_eff = bool(carta_uta_scelta or (utente_low_s1 == "raffaele" and not operatore_keywords))
+            alperia_easycharge_eff = bool(
+                (not carta_uta_eff)
+                and (alperia_easycharge_scelta or (utente_low_s1 == "chiara" and not operatore_keywords))
+            )
 
             # Visibilità 3ª opzione in base all'operatore scelto, all'auto Tesla e al profilo utente:
             # - Operatore specifico -> 3 opzioni con "🎯 Solo {nome_operatore} (anche fuori casello)"
@@ -7785,6 +7939,7 @@ with tab_viaggio:
                                 carta_uta_attiva=carta_uta_eff,
                                 pref_sosta_ar=pref_sosta_ar_codice,
                                 usa_autostrada=True,
+                                alperia_easycharge_attivo=alperia_easycharge_eff,
                             )
                             sol_b, _, _ = genera_soluzioni_confronto(
                                 all_ch=all_ch_b,
@@ -7807,6 +7962,7 @@ with tab_viaggio:
                                 carta_uta_attiva=carta_uta_eff,
                                 pref_sosta_ar=pref_sosta_ar_codice,
                                 usa_autostrada=False,
+                                alperia_easycharge_attivo=alperia_easycharge_eff,
                             )
 
                             kwh_a = round((tot_km_a / 100.0) * cons_eff, 1)
@@ -7871,6 +8027,7 @@ with tab_viaggio:
                                 carta_uta_attiva=carta_uta_eff,
                                 pref_sosta_ar=pref_sosta_ar_codice,
                                 usa_autostrada=(not evita_auto),
+                                alperia_easycharge_attivo=alperia_easycharge_eff,
                             )
                             tipo_txt = "🚗 Senza Autostrada (Statali)" if evita_auto else "🛣️ Con Autostrada"
                             sol_a["tipo_strada"] = tipo_txt
@@ -7906,6 +8063,7 @@ with tab_viaggio:
                             "costo_col_default": float(costo_col_default),
                             "costo_col_personalizzato": bool(costo_col_personalizzato),
                             "carta_uta_attiva": bool(carta_uta_scelta or utente_low_s1 == "raffaele"),
+                            "alperia_easycharge_attivo": bool(alperia_easycharge_eff),
                             "pref_sosta_ar": pref_sosta_ar_codice,
                             "cons_eff": cons_eff_viaggio,
                             "kwh_totali": kwh_totali,
@@ -8170,6 +8328,13 @@ with tab_zona:
             f'</div>',
             unsafe_allow_html=True,
         )
+    elif op_zona_scelto == OPZIONE_ALPERIA_EASYCHARGE:
+        st.markdown(
+            f'<div class="ev-info-box" style="margin-top:-2px; margin-bottom:10px; font-size:0.84rem;">'
+            f'{html.escape(NOTA_ALPERIA_EASYCHARGE_UI)}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
     op_zona_custom = ""
     if "Altro" in op_zona_scelto:
         op_zona_custom = st.text_input(
@@ -8373,7 +8538,7 @@ with tab_rete_it:
         elif _utente_tab3_low == "raffaele":
             _op_pref_tab3 = OPZIONE_CARTA_UTA
         elif _utente_tab3_low == "chiara":
-            _op_pref_tab3 = "🏔️ Neogy / Alperia"
+            _op_pref_tab3 = OPZIONE_ALPERIA_EASYCHARGE
         else:
             _op_pref_tab3 = OPERATORI_OPZIONI[0]
     _idx_op_tab3 = OPERATORI_OPZIONI.index(_op_pref_tab3)
@@ -8394,6 +8559,8 @@ with tab_rete_it:
             )
         if op_mappa_it == OPZIONE_CARTA_UTA:
             st.caption(NOTA_CARTA_UTA_UI)
+        elif op_mappa_it == OPZIONE_ALPERIA_EASYCHARGE:
+            st.caption(NOTA_ALPERIA_EASYCHARGE_UI)
 
         c_mf1, c_mf2 = st.columns(2)
         mappa_solo_fast = c_mf1.checkbox(
@@ -8486,6 +8653,8 @@ with tab_rete_it:
             )
         if op_mp == OPZIONE_CARTA_UTA:
             st.caption(NOTA_CARTA_UTA_UI)
+        elif op_mp == OPZIONE_ALPERIA_EASYCHARGE:
+            st.caption(NOTA_ALPERIA_EASYCHARGE_UI)
 
         c_mpf1, c_mpf2 = st.columns(2)
         mp_solo_ads = c_mpf1.checkbox(
