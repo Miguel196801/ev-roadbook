@@ -198,6 +198,9 @@ OPERATORI_HPC_ADS_NOTI = (
     "electrip",
     "iplanet",
     "porsche",
+    "q8",
+    "enilive",
+    "hpc",
 )
 
 AUTO_KIA_ENIRO = "🚙 Kia e-Niro Evolution 2020 (64 kWh)"
@@ -966,14 +969,18 @@ def normalizza_kw_ads_hpc(kw, is_dc, titolo, in_ads):
     """
     Normalizza la potenza (kW) quando il tag numerico su OSM manca o è <= 75 kW:
     - Free To X -> 300 kW HPC
-    - Colonnina DC dentro un'Area di Servizio Autostradale (in_ads) di un grande operatore autostradale
-      (Be Charge, Plenitude, Ewiva, Ionity, Enel X, Electrip, IPLANET, Porsche) -> 150 kW HPC.
+    - Colonnina in Area di Servizio Autostradale (in_ads) di un grande operatore autostradale
+      (Be Charge, Plenitude, Ewiva, Ionity, Enel X, Electrip, IPLANET, Porsche, Q8, Enilive)
+      con tag kW mancante (anche se is_dc=0 su OSM) oppure DC <= 75 kW -> 150 kW HPC.
+    Esclude sempre Destination Charger lenti e colonnine bici/e-bike.
     """
     kw_int = int(kw or 0)
     t_low = str(titolo or "").lower()
+    if "destination" in t_low or e_colonnina_ebike(t_low):
+        return kw_int
     if ("free to x" in t_low or "freetox" in t_low or "free-to-x" in t_low) and kw_int <= 75:
         return 300
-    if bool(is_dc) and bool(in_ads) and kw_int <= 75:
+    if bool(in_ads) and kw_int <= 75 and (bool(is_dc) or kw_int == 0):
         if any(op in t_low for op in OPERATORI_HPC_ADS_NOTI):
             return 150
     return kw_int
@@ -1301,7 +1308,7 @@ def _scegli_nome_poi_migliore(nome_a, nome_b, fallback_nome):
 
 
 @st.cache_resource
-def load_chargers_db(db_mtime=0.0, filtro_ver=4):
+def load_chargers_db(db_mtime=0.0, filtro_ver=5):
     """
     Carica il database locale colonnine_it.json gestendo il formato a 8 campi
     [lat, lon, title, kw, is_dc, food_name, mall_name, in_ads] e la retrocompatibilità
@@ -1636,7 +1643,7 @@ def url_gmaps_viaggio_multi_tappa(origine, destinazione, soste_tratta):
 
 
 def _quota_autostrada_rotta_osrm(rt):
-    """Calcola la frazione (0.0–1.0) della rotta OSRM percorsa su tratti autostradali (es. A4, A22, A27)."""
+    """Calcola la frazione (0.0–1.0) della rotta OSRM percorsa su autostrade e superstrade a scorrimento veloce (A*, SPV, RA*)."""
     dist_tot = float(rt.get("distance") or 0.0)
     if dist_tot <= 0.0:
         return 0.0
@@ -1648,13 +1655,19 @@ def _quota_autostrada_rotta_osrm(rt):
                 continue
             ref = str(step.get("ref") or "")
             nome = str(step.get("name") or "").lower()
-            if re.search(r"\bA\d{1,2}\b", ref) or "autostrada" in nome:
+            if (
+                re.search(r"\b(?:A\d{1,2}|SPV|RA\d{1,2})\b", ref)
+                or "autostrada" in nome
+                or "pedemontana" in nome
+                or "superstrada" in nome
+                or "tangenziale" in nome
+            ):
                 dist_auto += d_step
     return min(1.0, dist_auto / dist_tot)
 
 
 @st.cache_data(ttl=3600)
-def ottieni_rotte_osrm(p1, p2, ver_osrm=2):
+def ottieni_rotte_osrm(p1, p2, ver_osrm=3):
     """Richiede le rotte stradali a OSRM (alternatives=true, steps=true) con quota autostradale per rotta."""
     _ = ver_osrm
     lat1, lon1 = p1
@@ -7428,7 +7441,7 @@ if not st.session_state.get("operatore_configurato", False):
 
 _db_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "colonnine_it.json")
 _db_mtime = os.path.getmtime(_db_file) if os.path.exists(_db_file) else 0.0
-db = load_chargers_db(_db_mtime, filtro_ver=4)
+db = load_chargers_db(_db_mtime, filtro_ver=5)
 
 # Inizializzazione stato sessione (benvenuto pulito all'apertura / dopo F5)
 if st.session_state.pop("reset_nuovo_viaggio", False):
@@ -8590,7 +8603,7 @@ with tab_rete_it:
         if not db:
             st.error("File colonnine_it.json non trovato nella cartella dell'app.")
         else:
-            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=2)
+            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=3)
             filtrate_it = filtra_stazioni_per_scelta_operatore(tutte_it, op_mappa_it, op_mappa_custom)
             if mappa_solo_fast:
                 filtrate_it = [s for s in filtrate_it if s["fascia"] in ("hyper", "hpc", "fast")]
