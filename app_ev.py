@@ -979,21 +979,33 @@ def normalizza_kw_ads_hpc(kw, is_dc, titolo, in_ads):
     return kw_int
 
 
-def formatta_potenza(kw, is_dc, stalls=1):
-    """Restituisce un'etichetta di potenza sempre esplicita e leggibile."""
+def formatta_potenza(kw, is_dc, stalls=1, eff_kw=None):
+    """
+    Restituisce un'etichetta di potenza sempre esplicita e coerente con la fascia colore:
+    se manca il tag kW su OSM (kw=0), usa eff_kw stimata per distinguere correttamente
+    Hyper-Fast (>=400 kW), HPC (150-399 kW) e Fast DC (~50-75 kW).
+    """
     kw_int = int(kw or 0)
-    if kw_int >= 150:
+    if kw_int >= 400:
+        base = f"⚡ {kw_int} kW Hyper-Fast"
+    elif kw_int >= 150:
         base = f"⚡ {kw_int} kW HPC"
     elif kw_int >= 50:
         base = f"⚡ {kw_int} kW Fast DC"
     elif kw_int > 0:
         base = f"⚡ {kw_int} kW DC" if is_dc else f"🔌 {kw_int} kW AC"
     else:
-        if is_dc:
+        eff_val = float(eff_kw or 0.0)
+        if is_dc and eff_val >= 400.0:
+            base = f"⚡ ~{int(round(eff_val))} kW Hyper-Fast"
+        elif is_dc and eff_val >= 150.0:
+            base = f"⚡ ~{int(round(eff_val))} kW HPC"
+        elif is_dc:
             if stalls > 1:
                 return f"⚡ Fast DC (~50-75 kW • {stalls} stalli)"
             return "⚡ Fast DC (~50-75 kW)"
-        base = "🔌 Quick AC"
+        else:
+            base = "🔌 Quick AC"
     if stalls > 1:
         return f"{base} ({stalls} stalli)"
     return base
@@ -1766,8 +1778,8 @@ def cerca_colonnine_zona(db, centro_lat, centro_lon, raggio_km=10.0):
     for d in dest_c:
         in_ads_d = bool(d.get("in_ads")) or e_nome_area_di_servizio(str(d["Stazione"]).lower())
         d["kw"] = normalizza_kw_ads_hpc(d["kw"], bool(d["is_dc"]), d["Stazione"], in_ads_d)
-        d["Potenza"] = formatta_potenza(d["kw"], bool(d["is_dc"]), d["stalls"])
         d["eff_kw"] = stima_kw_effettivi(d["kw"], bool(d["is_dc"]), d["Stazione"], in_ads_d)
+        d["Potenza"] = formatta_potenza(d["kw"], bool(d["is_dc"]), d["stalls"], eff_kw=d["eff_kw"])
         d["Maps"] = url_gmaps_stazione(d["Stazione"], d["lat"], d["lon"])
 
     return dest_c
@@ -1788,6 +1800,7 @@ def trova_colonnina_piu_vicina(db, centro_lat, centro_lon):
             dc_flag = int(is_dc or is_tesla or kw >= 50)
             in_ads_vic = bool(int(_in_ads_db or 0) == 1) or e_nome_area_di_servizio(t_low)
             kw_vic = normalizza_kw_ads_hpc(kw, bool(dc_flag), titolo, in_ads_vic)
+            eff_vic = stima_kw_effettivi(kw_vic, bool(dc_flag), titolo, in_ads_vic)
             migliore = {
                 "lat": lat,
                 "lon": lon,
@@ -1796,7 +1809,7 @@ def trova_colonnina_piu_vicina(db, centro_lat, centro_lon):
                 "is_dc": dc_flag,
                 "food_name": food_name,
                 "mall_name": mall_name,
-                "Potenza": formatta_potenza(kw_vic, bool(dc_flag), 1),
+                "Potenza": formatta_potenza(kw_vic, bool(dc_flag), 1, eff_kw=eff_vic),
                 "Distanza": round(dist, 1),
                 "Maps": url_gmaps_stazione(titolo, lat, lon),
             }
@@ -1951,8 +1964,8 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
     route_dc_veloci = []
     for r in route_c:
         r["kw"] = normalizza_kw_ads_hpc(r["kw"], True, r["Stazione"], bool(r["in_ads"]))
-        r["Potenza"] = formatta_potenza(r["kw"], True, r["stalls"])
         r["eff_kw"] = stima_kw_effettivi(r["kw"], True, r["Stazione"], r["in_ads"])
+        r["Potenza"] = formatta_potenza(r["kw"], True, r["stalls"], eff_kw=r["eff_kw"])
         r["Maps"] = url_gmaps_stazione(r["Stazione"], r["lat"], r["lon"])
         # Garanzia assoluta: lungo il percorso solo colonnine DC veloci (>= 50 kW)
         if float(r["eff_kw"]) >= 50.0:
@@ -6951,8 +6964,8 @@ def raggruppa_colonnine_italia(_db, db_mtime=0.0, ver_mappa=1):
 
     for s in stazioni:
         s["kw"] = normalizza_kw_ads_hpc(s["kw"], bool(s["is_dc"]), s["Stazione"], bool(s["in_ads"]))
-        s["Potenza"] = formatta_potenza(s["kw"], bool(s["is_dc"]), s["stalls"])
         s["eff_kw"] = stima_kw_effettivi(s["kw"], bool(s["is_dc"]), s["Stazione"], bool(s["in_ads"]))
+        s["Potenza"] = formatta_potenza(s["kw"], bool(s["is_dc"]), s["stalls"], eff_kw=s["eff_kw"])
         s["fascia"] = classifica_fascia_potenza(s)
         s["Maps"] = url_gmaps_stazione(s["Stazione"], s["lat"], s["lon"])
     return stazioni
@@ -8577,7 +8590,7 @@ with tab_rete_it:
         if not db:
             st.error("File colonnine_it.json non trovato nella cartella dell'app.")
         else:
-            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=1)
+            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=2)
             filtrate_it = filtra_stazioni_per_scelta_operatore(tutte_it, op_mappa_it, op_mappa_custom)
             if mappa_solo_fast:
                 filtrate_it = [s for s in filtrate_it if s["fascia"] in ("hyper", "hpc", "fast")]
