@@ -197,7 +197,6 @@ OPERATORI_HPC_ADS_NOTI = (
     "enel",
     "electrip",
     "iplanet",
-    "porsche",
     "q8",
     "enilive",
     "hpc",
@@ -970,7 +969,7 @@ def normalizza_kw_ads_hpc(kw, is_dc, titolo, in_ads):
     Normalizza la potenza (kW) quando il tag numerico su OSM manca o è <= 75 kW:
     - Free To X -> 300 kW HPC
     - Colonnina in Area di Servizio Autostradale (in_ads) di un grande operatore autostradale
-      (Be Charge, Plenitude, Ewiva, Ionity, Enel X, Electrip, IPLANET, Porsche, Q8, Enilive)
+      (Be Charge, Plenitude, Ewiva, Ionity, Enel X, Electrip, IPLANET, Q8, Enilive)
       con tag kW mancante (anche se is_dc=0 su OSM) oppure DC <= 75 kW -> 150 kW HPC.
     Esclude sempre Destination Charger lenti e colonnine bici/e-bike.
     """
@@ -1308,7 +1307,7 @@ def _scegli_nome_poi_migliore(nome_a, nome_b, fallback_nome):
 
 
 @st.cache_resource
-def load_chargers_db(db_mtime=0.0, filtro_ver=5):
+def load_chargers_db(db_mtime=0.0, filtro_ver=6):
     """
     Carica il database locale colonnine_it.json gestendo il formato a 8 campi
     [lat, lon, title, kw, is_dc, food_name, mall_name, in_ads] e la retrocompatibilità
@@ -7441,7 +7440,34 @@ if not st.session_state.get("operatore_configurato", False):
 
 _db_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "colonnine_it.json")
 _db_mtime = os.path.getmtime(_db_file) if os.path.exists(_db_file) else 0.0
-db = load_chargers_db(_db_mtime, filtro_ver=5)
+db = load_chargers_db(_db_mtime, filtro_ver=6)
+
+def inverti_partenza_arrivo(key_orig, key_dest):
+    """Scambia in session_state i valori di Partenza (A) e Arrivo (B)."""
+    val_orig = str(st.session_state.get(key_orig, "") or "")
+    val_dest = str(st.session_state.get(key_dest, "") or "")
+    st.session_state[key_orig] = val_dest
+    st.session_state[key_dest] = val_orig
+
+
+def render_input_partenza_arrivo(key_orig, key_dest, key_swap, ph_orig, ph_dest):
+    """Mostra i campi Partenza (A) e Arrivo (B) con pulsante centrale ⇄ per invertirli al volo."""
+    try:
+        c_p1, c_swap, c_p2 = st.columns([5, 1, 5], vertical_alignment="bottom")
+    except TypeError:
+        c_p1, c_swap, c_p2 = st.columns([5, 1, 5])
+    val_orig = c_p1.text_input("Partenza (A)", placeholder=ph_orig, key=key_orig)
+    c_swap.button(
+        "**⇄**",
+        key=key_swap,
+        help="Inverti Partenza (A) e Arrivo (B)",
+        use_container_width=True,
+        on_click=inverti_partenza_arrivo,
+        args=(key_orig, key_dest),
+    )
+    val_dest = c_p2.text_input("Arrivo (B)", placeholder=ph_dest, key=key_dest)
+    return val_orig, val_dest
+
 
 # Inizializzazione stato sessione (benvenuto pulito all'apertura / dopo F5)
 if st.session_state.pop("reset_nuovo_viaggio", False):
@@ -7666,9 +7692,13 @@ with tab_viaggio:
             # --- STEP 2: Itinerario e Batteria ---
             render_step_header(2, "🗺️ Itinerario e Batteria")
 
-            c_r1, c_r2 = st.columns(2)
-            orig = c_r1.text_input("Partenza (A)", placeholder="Es. Creazzo, Vicenza", key="inp_orig")
-            dest = c_r2.text_input("Arrivo (B)", placeholder="Es. Bologna", key="inp_dest")
+            orig, dest = render_input_partenza_arrivo(
+                key_orig="inp_orig",
+                key_dest="inp_dest",
+                key_swap="btn_swap_viaggio",
+                ph_orig="Es. Creazzo, Vicenza",
+                ph_dest="Es. Bologna",
+            )
 
             modalita_viaggio = st.radio(
                 "Tipo di viaggio",
@@ -8603,7 +8633,7 @@ with tab_rete_it:
         if not db:
             st.error("File colonnine_it.json non trovato nella cartella dell'app.")
         else:
-            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=3)
+            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=4)
             filtrate_it = filtra_stazioni_per_scelta_operatore(tutte_it, op_mappa_it, op_mappa_custom)
             if mappa_solo_fast:
                 filtrate_it = [s for s in filtrate_it if s["fascia"] in ("hyper", "hpc", "fast")]
@@ -8652,16 +8682,12 @@ with tab_rete_it:
 
     else:
         # Vista B: Solo colonnine del mio operatore/abbonamento lungo un percorso A -> B
-        c_p1, c_p2 = st.columns(2)
-        orig_mp = c_p1.text_input(
-            "Partenza (A)",
-            placeholder="Es. Preganziol",
-            key="inp_mp_orig",
-        )
-        dest_mp = c_p2.text_input(
-            "Arrivo (B)",
-            placeholder="Es. Bressanone",
-            key="inp_mp_dest",
+        orig_mp, dest_mp = render_input_partenza_arrivo(
+            key_orig="inp_mp_orig",
+            key_dest="inp_mp_dest",
+            key_swap="btn_swap_mp",
+            ph_orig="Es. Preganziol",
+            ph_dest="Es. Bressanone",
         )
 
         op_mp = st.selectbox(
