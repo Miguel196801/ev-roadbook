@@ -491,11 +491,15 @@ html, body, .stApp,
 .main {
     background-color: #131722 !important;
     color: #E6EDF3 !important;
-    position: relative !important;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
-    height: auto !important;
-    min-height: 100vh !important;
+}
+html, body,
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"] {
+    overflow-x: clip !important;
+    -webkit-overflow-scrolling: touch !important;
+}
+iframe {
+    max-width: 100% !important;
 }
 [data-testid="stHeader"] {
     background-color: #131722 !important;
@@ -5719,7 +5723,7 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
 <html lang="it">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <style>
   html, body {{
     margin: 0;
@@ -5728,6 +5732,7 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     height: 100%;
     background: transparent;
     overflow: hidden;
+    touch-action: pan-y;
   }}
   .ev-zoom-box {{
     position: relative;
@@ -5737,9 +5742,19 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     border: 1px solid #1E293B;
     border-radius: 16px;
     overflow: hidden;
+    touch-action: pan-y;
+    cursor: default;
+    box-sizing: border-box;
+  }}
+  .ev-zoom-box svg {{
+    touch-action: pan-y;
+  }}
+  .ev-zoom-box.is-zoomed {{
     touch-action: none;
     cursor: grab;
-    box-sizing: border-box;
+  }}
+  .ev-zoom-box.is-zoomed svg {{
+    touch-action: none;
   }}
   .ev-zoom-box.is-panning {{
     cursor: grabbing;
@@ -5835,6 +5850,54 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     vx = clamp(vx, 0.0, BASE_W - vw);
     vy = clamp(vy, 0.0, BASE_H - vh);
     svg.setAttribute("viewBox", vx.toFixed(2) + " " + vy.toFixed(2) + " " + vw.toFixed(2) + " " + vh.toFixed(2));
+    if (scale > 1.001) {{
+      box.classList.add("is-zoomed");
+    }} else {{
+      box.classList.remove("is-zoomed");
+    }}
+  }}
+
+  // Trova il reale contenitore scrollabile della pagina Streamlit padre per non bloccare mai lo scroll
+  function getParentScroller() {{
+    try {{
+      var pWin = window.parent;
+      var pDoc = pWin && pWin.document;
+      if (!pDoc) return null;
+      var selettori = [
+        '[data-testid="stMain"]',
+        '[data-testid="stAppViewContainer"]',
+        'section.main',
+        '.main'
+      ];
+      for (var i = 0; i < selettori.length; i++) {{
+        var el = pDoc.querySelector(selettori[i]);
+        if (el && el.scrollHeight > el.clientHeight + 2) {{
+          var ov = pWin.getComputedStyle(el).overflowY;
+          if (ov !== "hidden" && ov !== "clip") return el;
+        }}
+      }}
+      var se = pDoc.scrollingElement || pDoc.documentElement || pDoc.body;
+      if (se && se.scrollHeight > se.clientHeight + 2) return se;
+      return pWin;
+    }} catch (err) {{
+      return null;
+    }}
+  }}
+
+  function scrollParentBy(dy) {{
+    if (!dy) return false;
+    try {{
+      var sc = getParentScroller();
+      if (!sc) return false;
+      if (sc === window.parent) {{
+        window.parent.scrollBy(0, dy);
+      }} else {{
+        sc.scrollTop += dy;
+      }}
+      return true;
+    }} catch (err) {{
+      return false;
+    }}
   }}
 
   function zoomAtClient(newScale, clientX, clientY) {{
@@ -5889,7 +5952,16 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     resetView();
   }});
 
-  // Nota: nessun preventDefault() su 'wheel' affinché la rotella del mouse scorra sempre fluidamente la pagina su PC.
+  // Inoltra la rotellina del mouse alla pagina padre così lo scroll su PC non si blocca mai sopra la mappa
+  box.addEventListener("wheel", function(e) {{
+    if (e.ctrlKey) return;
+    var dy = e.deltaY || 0;
+    if (e.deltaMode === 1) dy *= 32;
+    else if (e.deltaMode === 2) dy *= 400;
+    if (scrollParentBy(dy)) {{
+      e.preventDefault();
+    }}
+  }}, {{ passive: false }});
 
   // Trascinamento mouse (pan quando zoom > 1.0x)
   var mouseDown = false;
@@ -5920,15 +5992,26 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     }}
   }});
 
-  // Eventi touch: pinch-to-zoom a 2 dita + pan fluido a 1 dito + doppio tap reset
+  // Eventi touch: a zoom 1x 1 dito scrolla sempre la pagina padre; 2 dita = pinch-to-zoom; quando zoomato 1 dito = pan
   var pinchActive = false;
   var pinchStartDist = 0;
   var pinchStartScale = 1.0;
   var pinchLastMidX = 0, pinchLastMidY = 0;
   var panActive = false;
+  var pageScrollActive = false;
   var touchMoved = false;
   var lastTX = 0, lastTY = 0;
+  var lastTouchTime = 0;
+  var scrollVelocity = 0;
+  var momentumRaf = null;
   var lastTapTime = 0;
+
+  function stopMomentum() {{
+    if (momentumRaf !== null) {{
+      cancelAnimationFrame(momentumRaf);
+      momentumRaf = null;
+    }}
+  }}
 
   function touchDist(t1, t2) {{
     var dx = t2.clientX - t1.clientX;
@@ -5938,10 +6021,12 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
 
   box.addEventListener("touchstart", function(e) {{
     if (e.target && e.target.closest(".ev-zoom-controls")) return;
+    stopMomentum();
     if (e.touches.length === 2) {{
       e.preventDefault();
       pinchActive = true;
       panActive = false;
+      pageScrollActive = false;
       touchMoved = true;
       pinchStartDist = Math.max(10, touchDist(e.touches[0], e.touches[1]));
       pinchStartScale = scale;
@@ -5950,9 +6035,12 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     }} else if (e.touches.length === 1) {{
       pinchActive = false;
       panActive = scale > 1.001;
+      pageScrollActive = !panActive && (getParentScroller() !== null);
       touchMoved = false;
       lastTX = e.touches[0].clientX;
       lastTY = e.touches[0].clientY;
+      lastTouchTime = Date.now();
+      scrollVelocity = 0;
     }}
   }}, {{ passive: false }});
 
@@ -5992,6 +6080,22 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
       lastTX = tx;
       lastTY = ty;
       applyViewBox();
+    }} else if (pageScrollActive && e.touches.length === 1) {{
+      var tx2 = e.touches[0].clientX;
+      var ty2 = e.touches[0].clientY;
+      var dyScroll = lastTY - ty2;
+      if (Math.abs(tx2 - lastTX) > 2 || Math.abs(dyScroll) > 2) {{
+        touchMoved = true;
+      }}
+      var nowMove = Date.now();
+      var dtMove = Math.max(8, nowMove - lastTouchTime);
+      if (scrollParentBy(dyScroll)) {{
+        e.preventDefault();
+        scrollVelocity = (dyScroll / dtMove) * 16.0;
+      }}
+      lastTX = tx2;
+      lastTY = ty2;
+      lastTouchTime = nowMove;
     }}
   }}, {{ passive: false }});
 
@@ -6002,12 +6106,28 @@ def render_svg_mappa_interattiva(svg_markup, height=360):
     }}
     if (e.touches.length === 1 && scale > 1.001) {{
       panActive = true;
+      pageScrollActive = false;
       lastTX = e.touches[0].clientX;
       lastTY = e.touches[0].clientY;
       return;
     }}
     if (e.touches.length === 0) {{
+      var wasPageScroll = pageScrollActive && touchMoved;
       panActive = false;
+      pageScrollActive = false;
+      if (wasPageScroll && Math.abs(scrollVelocity) > 1.2) {{
+        var vel = Math.max(-45, Math.min(45, scrollVelocity));
+        var stepInertia = function() {{
+          vel *= 0.91;
+          if (Math.abs(vel) < 0.45) {{
+            momentumRaf = null;
+            return;
+          }}
+          scrollParentBy(vel);
+          momentumRaf = requestAnimationFrame(stepInertia);
+        }};
+        momentumRaf = requestAnimationFrame(stepInertia);
+      }}
       if (!touchMoved) {{
         var now = Date.now();
         if (now - lastTapTime > 0 && now - lastTapTime < 310) {{
@@ -7117,6 +7237,25 @@ def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", de
           margin-right: 5px;
           vertical-align: middle;
         }}
+        .ev-map-scroll-lock {{
+          touch-action: pan-y !important;
+        }}
+        .ev-drag-toggle {{
+          background: rgba(19, 23, 34, 0.92);
+          color: #F8FAFC;
+          border: 1px solid #3B82F6;
+          border-radius: 8px;
+          padding: 6px 10px;
+          font-size: 11.5px;
+          font-weight: 700;
+          cursor: pointer;
+          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+        }}
+        .ev-drag-toggle.attivo {{
+          background: #10B981;
+          border-color: #34D399;
+          color: #0B1120;
+        }}
       </style>
     </head>
     <body>
@@ -7128,12 +7267,120 @@ def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", de
           var traccia = {payload_traccia};
           var origNome = {orig_js};
           var destNome = {dest_js};
+          var isTouch = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches) || L.Browser.mobile;
 
+          function getParentScroller() {{
+            try {{
+              var pWin = window.parent;
+              var pDoc = pWin && pWin.document;
+              if (!pDoc) return null;
+              var selettori = [
+                '[data-testid="stMain"]',
+                '[data-testid="stAppViewContainer"]',
+                'section.main',
+                '.main'
+              ];
+              for (var i = 0; i < selettori.length; i++) {{
+                var el = pDoc.querySelector(selettori[i]);
+                if (el && el.scrollHeight > el.clientHeight + 2) {{
+                  var ov = pWin.getComputedStyle(el).overflowY;
+                  if (ov !== "hidden" && ov !== "clip") return el;
+                }}
+              }}
+              var se = pDoc.scrollingElement || pDoc.documentElement || pDoc.body;
+              if (se && se.scrollHeight > se.clientHeight + 2) return se;
+              return pWin;
+            }} catch (err) {{
+              return null;
+            }}
+          }}
+
+          function scrollParentBy(dy) {{
+            if (!dy) return false;
+            try {{
+              var sc = getParentScroller();
+              if (!sc) return false;
+              if (sc === window.parent) {{
+                window.parent.scrollBy(0, dy);
+              }} else {{
+                sc.scrollTop += dy;
+              }}
+              return true;
+            }} catch (err) {{
+              return false;
+            }}
+          }}
+
+          var mapEl = document.getElementById("ev-map");
           var map = L.map("ev-map", {{
             preferCanvas: true,
             scrollWheelZoom: false,
+            dragging: !isTouch,
             zoomControl: true
           }}).setView([42.45, 12.55], 6);
+
+          // Inoltra la rotellina del mouse alla pagina padre così lo scroll su PC non si blocca mai sulla mappa
+          mapEl.addEventListener("wheel", function(e) {{
+            if (e.ctrlKey) return;
+            var dy = e.deltaY || 0;
+            if (e.deltaMode === 1) dy *= 32;
+            else if (e.deltaMode === 2) dy *= 400;
+            if (scrollParentBy(dy)) {{
+              e.preventDefault();
+            }}
+          }}, {{ passive: false }});
+
+          // Su smartphone/tablet lascia lo scroll verticale pagina libero di default con pulsante per muovere la mappa
+          if (isTouch) {{
+            var mapDragAttivo = false;
+            mapEl.classList.add("ev-map-scroll-lock");
+            var lastMapTY = 0;
+            var mapPageScroll = false;
+
+            mapEl.addEventListener("touchstart", function(e) {{
+              if (!mapDragAttivo && e.touches.length === 1 && !(e.target && e.target.closest(".leaflet-control"))) {{
+                mapPageScroll = (getParentScroller() !== null);
+                lastMapTY = e.touches[0].clientY;
+              }} else {{
+                mapPageScroll = false;
+              }}
+            }}, {{ passive: true }});
+
+            mapEl.addEventListener("touchmove", function(e) {{
+              if (!mapDragAttivo && mapPageScroll && e.touches.length === 1) {{
+                var curY = e.touches[0].clientY;
+                var dy = lastMapTY - curY;
+                lastMapTY = curY;
+                if (scrollParentBy(dy)) {{
+                  e.preventDefault();
+                }}
+              }}
+            }}, {{ passive: false }});
+
+            var dragCtrl = L.control({{ position: "topright" }});
+            dragCtrl.onAdd = function() {{
+              var btn = L.DomUtil.create("button", "ev-drag-toggle");
+              btn.type = "button";
+              btn.textContent = "✋ Muovi mappa";
+              L.DomEvent.disableClickPropagation(btn);
+              btn.addEventListener("click", function() {{
+                mapDragAttivo = !mapDragAttivo;
+                if (mapDragAttivo) {{
+                  map.dragging.enable();
+                  mapEl.classList.remove("ev-map-scroll-lock");
+                  btn.classList.add("attivo");
+                  btn.textContent = "🔒 Scorri pagina";
+                }} else {{
+                  map.dragging.disable();
+                  mapEl.classList.add("ev-map-scroll-lock");
+                  btn.classList.remove("attivo");
+                  btn.textContent = "✋ Muovi mappa";
+                }}
+              }});
+              return btn;
+            }};
+            dragCtrl.addTo(map);
+          }}
 
           L.tileLayer("https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png", {{
             attribution: "&copy; OpenStreetMap contributors",
