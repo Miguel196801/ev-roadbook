@@ -1337,7 +1337,7 @@ def _scegli_nome_poi_migliore(nome_a, nome_b, fallback_nome):
 
 
 @st.cache_resource
-def load_chargers_db(db_mtime=0.0, filtro_ver=6):
+def load_chargers_db(db_mtime=0.0, filtro_ver=7):
     """
     Carica il database locale colonnine_it.json gestendo il formato a 8 campi
     [lat, lon, title, kw, is_dc, food_name, mall_name, in_ads] e la retrocompatibilità
@@ -1374,7 +1374,12 @@ def load_chargers_db(db_mtime=0.0, filtro_ver=6):
             continue
         kw_int = int(kw or 0)
         is_dc_int = int(is_dc or 0)
-        in_ads_eff_db = bool(in_ads_db == 1) or e_nome_area_di_servizio(titolo_str.lower())
+        # Regola assoluta: tutte le stazioni Porsche sono sempre Fuori Autostrada (mai AdS)
+        if "porsche" in titolo_str.lower():
+            in_ads_db = 0
+            in_ads_eff_db = False
+        else:
+            in_ads_eff_db = bool(in_ads_db == 1) or e_nome_area_di_servizio(titolo_str.lower())
         kw_norm_db = normalizza_kw_ads_hpc(kw_int, bool(is_dc_int), titolo_str, in_ads_eff_db)
         if kw_norm_db > kw_int:
             kw_int = kw_norm_db
@@ -1859,10 +1864,13 @@ def trova_colonnina_piu_vicina(db, centro_lat, centro_lon):
 
 
 def e_nome_area_di_servizio(titolo_low):
-    """Restituisce True se il nome della colonnina contiene parole chiave esplicite di Area di Servizio."""
-    if any(kw in titolo_low for kw in KEYWORDS_ADS_ESPLICITE):
+    """Restituisce True se il nome della colonnina contiene parole chiave esplicite di Area di Servizio (escluse sempre le stazioni Porsche)."""
+    t_str = str(titolo_low or "").lower()
+    if "porsche" in t_str:
+        return False
+    if any(kw in t_str for kw in KEYWORDS_ADS_ESPLICITE):
         return True
-    return bool(re.search(r"\bads\b", titolo_low))
+    return bool(re.search(r"\bads\b", t_str))
 
 
 def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_autostrade=False, km_min=3.0):
@@ -1917,7 +1925,8 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
         #      con caricatore rapido DC/HPC e senza centro commerciale/supermercato urbano adiacente
         #      (evita falsi positivi ai caselli come Be Charge / America Graffiti, Extracoop, Iper Tosano, Lidl).
         # - Tutte le altre entro 2.5 km: priority=2 ("Lungo la strada / Fuori casello")
-        if evita_autostrade:
+        # Regola assoluta: tutte le stazioni Porsche sono sempre Fuori Autostrada, a prescindere dalla distanza GPS
+        if evita_autostrade or ("porsche" in t_low):
             in_ads = False
         elif d_rt <= 0.35 and ha_kw_ads_esplicita:
             in_ads = True
@@ -3646,6 +3655,15 @@ def genera_soluzioni_confronto(
     candidati_primari_raw = []
     avviso_copertura_op = None
 
+    e_solo_tesla_rigoroso = (
+        rete_codice == "tesla"
+        or (
+            rete_codice == "operatore"
+            and bool(operatore_keywords)
+            and any(str(k).lower() in ("tesla", "supercharger") for k in operatore_keywords)
+        )
+    )
+
     if rete_codice == "ads":
         # L'utente ha richiesto espressamente "Solo in Autostrada" per la Soluzione A
         if solo_ads:
@@ -3681,6 +3699,64 @@ def genera_soluzioni_confronto(
                 )
                 return sol_a_fail, sol_b_fall, desc_b_fall
             return sol_a_fail, None, "Alternativa — Tutte le colonnine veloci"
+    elif e_solo_tesla_rigoroso:
+        # Filtro rigoroso "Solo Tesla Supercharger": SOLUZIONE A usa esclusivamente Tesla Supercharger;
+        # eventuali altri operatori compaiono solo nella SOLUZIONE B (Alternativa).
+        if solo_tesla:
+            candidati_primari_raw.extend(
+                _simula_con_varianti_ar(
+                    solo_tesla,
+                    "tesla",
+                    op_kw_lbl=("tesla", "supercharger"),
+                    consenti_rabb=False,
+                )
+            )
+
+        classificati_a = _classifica_candidati(candidati_primari_raw)
+        if not classificati_a:
+            sol_a_fail = candidati_primari_raw[0] if candidati_primari_raw else _sim(solo_tesla)
+            sol_a_fail["pool_rete"] = "tesla"
+            sol_a_fail["consenti_rabbocco_ads"] = False
+            sol_a_fail["operatore_keywords"] = ("tesla", "supercharger")
+            sol_a_fail["avviso_copertura_op"] = (
+                "⚠️ Copertura Tesla Supercharger insufficiente per completare questo viaggio solo su Supercharger. "
+                "Controlla la SOLUZIONE B (Alternativa) con altri operatori veloci lungo il percorso."
+            )
+
+            cand_b_raw = _simula_con_varianti_ar(all_ch, "tutte")
+            if solo_ads:
+                cand_b_raw.extend(_simula_con_varianti_ar(solo_ads, "ads"))
+            classificati_b = _classifica_candidati(cand_b_raw)
+            if classificati_b:
+                sol_b_fall = classificati_b[0]
+                desc_b_fall = (
+                    "Alternativa — Solo in Autostrada (Altri operatori)"
+                    if sol_b_fall.get("n_fuori_ads", 0) == 0
+                    else "Alternativa — Tutte le colonnine veloci (Altri operatori)"
+                )
+                return sol_a_fail, sol_b_fall, desc_b_fall
+            return sol_a_fail, None, "Alternativa — Tutte le colonnine veloci"
+
+        # Se SOLUZIONE A (100% Tesla Supercharger) è valida, prepara comunque eventuali alternative per SOLUZIONE B
+        sol_a = classificati_a[0]
+        altri_b_raw = list(classificati_a[1:])
+        if solo_ads:
+            altri_b_raw.extend(_simula_con_varianti_ar(solo_ads, "ads"))
+        altri_b_raw.extend(_simula_con_varianti_ar(all_ch, "tutte"))
+        altri_b_cls = _classifica_candidati(altri_b_raw)
+        seq_a = tuple((s["Km"], s["Stazione"]) for s in sol_a.get("soste", []))
+        sol_b = next(
+            (c for c in altri_b_cls if tuple((s["Km"], s["Stazione"]) for s in c.get("soste", [])) != seq_a),
+            None,
+        )
+        if sol_b is not None:
+            desc_b = (
+                "Alternativa — Solo in Autostrada (AdS)"
+                if sol_b.get("n_fuori_ads", 0) == 0
+                else "Alternativa — Tutte le colonnine veloci"
+            )
+            return sol_a, sol_b, desc_b
+        return sol_a, None, "Nessuna alternativa necessaria"
     else:
         # Modalità Tutte / Operatore / Tesla: raccoglie tutti i candidati rilevanti e li ordina con la funzione unica
         # a) Itinerario generale (tutte le colonnine veloci)
@@ -7713,7 +7789,7 @@ if not st.session_state.get("operatore_configurato", False):
 
 _db_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "colonnine_it.json")
 _db_mtime = os.path.getmtime(_db_file) if os.path.exists(_db_file) else 0.0
-db = load_chargers_db(_db_mtime, filtro_ver=6)
+db = load_chargers_db(_db_mtime, filtro_ver=7)
 
 def inverti_partenza_arrivo(key_orig, key_dest):
     """Scambia in session_state i valori di Partenza (A) e Arrivo (B)."""
@@ -8906,7 +8982,7 @@ with tab_rete_it:
         if not db:
             st.error("File colonnine_it.json non trovato nella cartella dell'app.")
         else:
-            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=4)
+            tutte_it = raggruppa_colonnine_italia(db, db_mtime=_db_mtime, ver_mappa=5)
             filtrate_it = filtra_stazioni_per_scelta_operatore(tutte_it, op_mappa_it, op_mappa_custom)
             if mappa_solo_fast:
                 filtrate_it = [s for s in filtrate_it if s["fascia"] in ("hyper", "hpc", "fast")]
