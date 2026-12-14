@@ -204,6 +204,7 @@ OPERATORI_HPC_ADS_NOTI = (
 
 AUTO_KIA_ENIRO = "🚙 Kia e-Niro Evolution 2020 (64 kWh)"
 AUTO_TESLA_MY = "🏎️ Tesla Model Y Performance 2023 (75 kWh)"
+AUTO_TESLA_MY_2026_AWD = "🚙 Tesla Model Y 2026 AWD 4x4 (79 kWh netti • 250 kW)"
 AUTO_TESLA_M3_LR = "🚗 Tesla Model 3 Long Range RWD (79 kWh • 250 kW)"
 AUTO_MAZDA_MX30 = "🚗 Mazda MX-30 Versione Lancio (35.5 kWh)"
 AUTO_BMW_IX40 = "🚙 BMW iX xDrive40 08/2023 (76.6 kWh)"
@@ -215,6 +216,7 @@ AUTO_LEAPMOTOR_B10_STD = "🚙 Leapmotor B10 Standard (56.2 kWh netti • 140 kW
 AUTO_LEAPMOTOR_B10_LR = "🚙 Leapmotor B10 Long Range (67.1 kWh netti • 168 kW)"
 AUTO_LEAPMOTOR_B10_LR_COMP = "🚙 Leapmotor B10 Long Range (67.1 kWh • 168 kW)"
 AUTO_LEAPMOTOR_C10_REST = "🚙 Leapmotor C10 Restyling (81.9 kWh • 800V)"
+AUTO_RENAULT_SCENIC_64 = "🚙 Renault Scénic E-Tech Techno 220 CV Comfort Range MY26 (64 kWh netti • 165 kW)"
 AUTO_SKODA_ENYAQ_85 = "🚙 Škoda Enyaq 85 (77 kWh netti • 175 kW)"
 AUTO_SKODA_ELROQ_85 = "🚙 Škoda Elroq 85 (77 kWh netti • 175 kW)"
 AUTO_SKODA_PEAQ_90 = "🚙 Škoda Peaq 90 (86 kWh netti • 200 kW)"
@@ -224,6 +226,7 @@ AUTO_PERSONALIZZATA = "⚙️ Altra Auto (Personalizzata)"
 AUTO_OPZIONI = [
     AUTO_KIA_ENIRO,
     AUTO_TESLA_MY,
+    AUTO_TESLA_MY_2026_AWD,
     AUTO_TESLA_M3_LR,
     AUTO_MAZDA_MX30,
     AUTO_BMW_IX40,
@@ -234,6 +237,7 @@ AUTO_OPZIONI = [
     AUTO_LEAPMOTOR_B10_STD,
     AUTO_LEAPMOTOR_B10_LR,
     AUTO_LEAPMOTOR_C10_REST,
+    AUTO_RENAULT_SCENIC_64,
     AUTO_SKODA_ENYAQ_85,
     AUTO_SKODA_ELROQ_85,
     AUTO_SKODA_PEAQ_90,
@@ -412,7 +416,7 @@ RISPARMIO_MINIMO_PONTE_MIN = 5  # Risparmio netto minimo (minuti) richiesto per 
 SOGLIA_EMERGENZA_JOLLY = 4.0  # Soglia ordinaria di sicurezza (%) per Piano B Livello 1 e Livello 2
 SOGLIA_EMERGENZA_ESTREMA_JOLLY = 1.0  # Soglia estrema (%) per Piano B Livello 3 con avviso esplicito sui rischi
 KEYWORDS_EBIKE = ("biciclett", "bici", "ebike", "e-bike", "bike")
-UTENTI_TESLA = ("fabio", "elizabeth", "alessia", "federico")
+UTENTI_TESLA = ("fabio", "elizabeth", "alessia", "federico", "giulia")
 UTENTI_FALLBACK_LOCALE = {
     "Fabio": "ev2026",
     "Alessia": "ev2026",
@@ -425,6 +429,7 @@ UTENTI_FALLBACK_LOCALE = {
     "Federico": "ev2026",
     "Raffaele": "ev2026",
     "Barbara": "ev2026",
+    "Giulia": "ev2026",
 }
 
 
@@ -448,6 +453,7 @@ def opzioni_auto_per_utente(current_user):
     if utente_low == "raffaele":
         return [
             AUTO_LEAPMOTOR_C10_REST,
+            AUTO_RENAULT_SCENIC_64,
             AUTO_SKODA_ENYAQ_85,
             AUTO_SKODA_ELROQ_85,
             AUTO_SKODA_PEAQ_90,
@@ -455,6 +461,8 @@ def opzioni_auto_per_utente(current_user):
         ]
     if utente_low == "barbara":
         return [AUTO_VW_ID3_PRO, AUTO_PERSONALIZZATA]
+    if utente_low == "giulia":
+        return [AUTO_TESLA_MY_2026_AWD, AUTO_PERSONALIZZATA]
     return list(AUTO_OPZIONI)
 
 
@@ -1141,6 +1149,15 @@ def costruisci_profilo_auto(scelta_auto, custom_bat, custom_cons, custom_dc):
             "soc_veloce": 77,
             "is_tesla_car": False,
         }
+    if "Model Y 2026" in scelta_auto:
+        return {
+            "nome": "Tesla Model Y 2026 AWD 4x4 (79 kWh)",
+            "bat_kwh": 79.0,
+            "cons_base": 17.2,
+            "curva_dc": [(45, 220), (80, 135), (100, 55)],
+            "soc_veloce": 80,
+            "is_tesla_car": True,
+        }
     if "Model Y" in scelta_auto:
         return {
             "nome": "Tesla Model Y Performance 2023",
@@ -1273,6 +1290,15 @@ def costruisci_profilo_auto(scelta_auto, custom_bat, custom_cons, custom_dc):
             "bat_kwh": 58.0,
             "cons_base": 18.8,
             "curva_dc": [(50, 118), (80, 85), (100, 42)],
+            "soc_veloce": 80,
+            "is_tesla_car": False,
+        }
+    if "Scénic E-Tech" in scelta_auto or "Scenic E-Tech" in scelta_auto:
+        return {
+            "nome": "Renault Scénic E-Tech 220 CV MY26 (64 kWh)",
+            "bat_kwh": 64.0,
+            "cons_base": 18.6,
+            "curva_dc": [(50, 155), (80, 105), (100, 50)],
             "soc_veloce": 80,
             "is_tesla_car": False,
         }
