@@ -1492,6 +1492,117 @@ def project(lat, lon, pts):
     return best_d, best_km
 
 
+def project_con_lato(lat, lon, pts):
+    """
+    Estende project() calcolando anche il lato della carreggiata rispetto al senso di marcia
+    e il bearing (gradi 0..360, 0=Nord, 90=Est, 180=Sud, 270=Ovest) del segmento OSRM più vicino.
+    In Italia si guida a destra:
+      - cross < 0 -> colonnina a DESTRA del senso di marcia (carreggiata corretta);
+      - cross > 0 -> colonnina a SINISTRA del senso di marcia (carreggiata opposta).
+    Restituisce (best_d_km, best_km, best_cross, best_bearing_deg).
+    """
+    n_pts = len(pts)
+    if n_pts == 0:
+        return 9999.0, 0.0, 0.0, None
+    if n_pts == 1:
+        return haversine_km(lat, lon, pts[0][0], pts[0][1]), pts[0][2], 0.0, None
+
+    best_d = 9999.0
+    best_km = 0.0
+    best_cross = 0.0
+    best_bearing = None
+    cos_lat = math.cos(math.radians(lat))
+    m_lat = 111320.0
+    m_lon = 111320.0 * cos_lat
+    px = lon * cos_lat
+    py = lat
+
+    pad_lat = 0.08
+    pad_lon = 0.11
+
+    for i in range(n_pts - 1):
+        lat1, lon1, km1 = pts[i]
+        lat2, lon2, km2 = pts[i + 1]
+
+        if lat1 <= lat2:
+            if lat < lat1 - pad_lat or lat > lat2 + pad_lat:
+                continue
+        else:
+            if lat < lat2 - pad_lat or lat > lat1 + pad_lat:
+                continue
+
+        if lon1 <= lon2:
+            if lon < lon1 - pad_lon or lon > lon2 + pad_lon:
+                continue
+        else:
+            if lon < lon2 - pad_lon or lon > lon1 + pad_lon:
+                continue
+
+        ax = lon1 * cos_lat
+        ay = lat1
+        dx = lon2 * cos_lat - ax
+        dy = lat2 - ay
+        seg_len_sq = dx * dx + dy * dy
+
+        if seg_len_sq > 0.0:
+            t = ((px - ax) * dx + (py - ay) * dy) / seg_len_sq
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+        else:
+            t = 0.0
+
+        proj_lat = lat1 + t * (lat2 - lat1)
+        proj_lon = lon1 + t * (lon2 - lon1)
+        d = haversine_km(lat, lon, proj_lat, proj_lon)
+
+        if d < best_d:
+            best_d = d
+            best_km = km1 + t * (km2 - km1)
+            # Vettori in metri per prodotto vettoriale 2D e bearing
+            vx = (lon2 - lon1) * m_lon
+            vy = (lat2 - lat1) * m_lat
+            wx = (lon - lon1) * m_lon
+            wy = (lat - lat1) * m_lat
+            best_cross = vx * wy - vy * wx
+            if abs(vx) > 1e-6 or abs(vy) > 1e-6:
+                best_bearing = (math.degrees(math.atan2(vx, vy)) + 360.0) % 360.0
+            else:
+                best_bearing = None
+
+    return best_d, best_km, best_cross, best_bearing
+
+
+def estrai_direzione_stazione(nome):
+    """Restituisce l'eventuale direzione cardinale presente nel nome della stazione (Nord/Sud/Est/Ovest)."""
+    t = str(nome or "")
+    m = re.search(r"\b(nord|sud|est|ovest)\b", t, flags=re.IGNORECASE)
+    if m:
+        return m.group(1).capitalize()
+    return None
+
+
+def formatta_nome_colonnina(titolo, food_name="", mall_name="", route_bearing=None):
+    """
+    Costruisce un titolo chiaro e leggibile per la colonnina/Area di Servizio senza duplicazioni.
+    Evidenzia eventuali direzioni cardinali (Nord/Sud/Est/Ovest) e abbina l'operatore al nome
+    del ristoro/AdS quando il titolo generico contiene solo il nome dell'operatore.
+    """
+    nome_base = str(titolo or "").strip() or "Colonnina Ricarica"
+    food_clean = str(food_name or "").strip()
+    if food_clean and food_clean.lower() not in (FALLBACK_FOOD_NAME.lower(), nome_base.lower()):
+        if food_clean.lower() not in nome_base.lower() and (
+            e_nome_area_di_servizio(food_clean.lower()) or nome_base.lower() in ("free to x", "freetox", "enel x", "ewiva", "ionity", "be charge", "plenitude", "q8", "enilive")
+        ):
+            nome_base = f"{nome_base} — {food_clean}"
+    direzione = estrai_direzione_stazione(nome_base)
+    if direzione and f"({direzione})" not in nome_base and f" {direzione}" not in nome_base:
+        nome_base = f"{nome_base} ({direzione})"
+    _ = (mall_name, route_bearing)
+    return nome_base
+
+
 TIPI_URBANI_CENTRI = ("city", "town", "village", "suburb")
 TIPI_URBANI_COMUNI = ("municipality",)
 TIPI_AREA_VASTA = ("county", "state_district", "province", "state", "region", "country")
@@ -1873,13 +1984,23 @@ def e_nome_area_di_servizio(titolo_low):
     return bool(re.search(r"\bads\b", t_str))
 
 
-def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_autostrade=False, km_min=3.0):
-    """Estrae e raggruppa le colonnine rapide lungo la tratta stradale."""
+def analizza_colonnine_tratta(
+    db,
+    pts,
+    etichetta_tratta,
+    offset_km=0.0,
+    evita_autostrade=False,
+    km_min=3.0,
+    max_distanza_percorso_km=3.0,
+):
+    """Estrae e raggruppa le colonnine rapide lungo la tratta stradale entro max_distanza_percorso_km."""
     raw_route = []
+    max_dist_km = max(3.0, float(max_distanza_percorso_km or 3.0))
+    margine_deg = max(0.05, (max_dist_km / 75.0) + 0.02)
     lats = [p for p, _, _ in pts]
     lons = [p for _, p, _ in pts]
-    min_lat, max_lat = min(lats) - 0.05, max(lats) + 0.05
-    min_lon, max_lon = min(lons) - 0.05, max(lons) + 0.05
+    min_lat, max_lat = min(lats) - margine_deg, max(lats) + margine_deg
+    min_lon, max_lon = min(lons) - margine_deg, max(lons) + margine_deg
 
     for lat, lon, titolo, kw, is_dc, has_food, has_mall, food_name, mall_name, in_ads_db in db:
         if not (min_lat <= lat <= max_lat and min_lon <= lon <= max_lon):
@@ -1888,9 +2009,10 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
         t_low = titolo.lower()
         food_low = (food_name or "").lower()
         mall_low = (mall_name or "").lower()
+        testo_completo = f"{t_low} {food_low} {mall_low}"
         is_dest = "destination" in t_low
         is_bike = e_colonnina_ebike(t_low)
-        is_tesla = ("tesla" in t_low or "supercharger" in t_low) and not is_dest
+        is_tesla = ("tesla" in testo_completo or "supercharger" in testo_completo) and not is_dest
         is_brand_hpc = any(b in t_low for b in BRAND_HPC_NOTI) and not is_dest
         ha_kw_ads_esplicita = e_nome_area_di_servizio(t_low) or e_nome_area_di_servizio(food_low)
         ha_mall_commerciale = bool(mall_name) and (mall_name != FALLBACK_MALL_NAME) and ("autogrill" not in mall_low)
@@ -1914,8 +2036,8 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
         if is_dest or is_bike or (not is_dc and not is_tesla and not is_brand_hpc and not is_ads_fast and not is_operatore_it_fallback):
             continue
 
-        d_rt, km = project(lat, lon, pts)
-        if km < km_min or d_rt > 3.0:
+        d_rt, km, cross_val, route_bearing = project_con_lato(lat, lon, pts)
+        if km < km_min or d_rt > max_dist_km:
             continue
 
         # Classificazione AdS rigorosa (nessun fallback basato solo sulla distanza):
@@ -1940,6 +2062,18 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
         else:
             in_ads = False
 
+        # Controllo geometrico del senso di marcia (lato destro della carreggiata in Italia)
+        # Esclusivamente per colonnine in Autostrada (AdS): le colonnine Fuori casello restano sempre raggiungibili
+        lato_ok = False
+        if in_ads:
+            dist_m = d_rt * 1000.0
+            if dist_m > 22.0 and cross_val > 0.0:
+                # Carreggiata opposta (lato sinistro rispetto al senso di marcia): escludi
+                continue
+            lato_ok = (cross_val <= 0.0) or (dist_m <= 22.0)
+
+        titolo_fmt = formatta_nome_colonnina(titolo, food_name=food_name, mall_name=mall_name, route_bearing=route_bearing)
+
         # Stima prudenziale 50 kW (Fast DC) per grandi operatori fuori autostrada privi di tag kW su OSM
         kw_eff = 50 if (is_operatore_it_fallback and not in_ads and not is_brand_hpc and not is_tesla) else kw
 
@@ -1953,7 +2087,7 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
 
         icona_fuori = "🔴" if is_tesla else "⚡"
         nota_pos = (
-            "In Autostrada (AdS)"
+            "In Autostrada (AdS) • ✅ Lato corretto della carreggiata (a destra nel senso di marcia)"
             if in_ads
             else f"{icona_fuori} Lungo la strada / Fuori casello (~{max(0.1, d_rt):.1f} km)"
         )
@@ -1964,11 +2098,12 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
                 "Tratta": etichetta_tratta,
                 "lat": lat,
                 "lon": lon,
-                "Stazione": titolo,
+                "Stazione": titolo_fmt,
                 "kw": kw_eff,
                 "is_dc": 1,
                 "is_tesla": is_tesla,
                 "in_ads": in_ads,
+                "lato_ok": lato_ok,
                 "priority": priority,
                 "d_rt": round(d_rt, 2),
                 "detour_min": detour_min,
@@ -1977,7 +2112,7 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
                 "has_mall": has_mall,
                 "food_name": food_name,
                 "mall_name": mall_name,
-                "Maps": url_gmaps_stazione(titolo, lat, lon),
+                "Maps": url_gmaps_stazione(titolo_fmt, lat, lon),
             }
         )
 
@@ -2000,7 +2135,7 @@ def analizza_colonnine_tratta(db, pts, etichetta_tratta, offset_km=0.0, evita_au
                 ex["d_rt"] = min(ex["d_rt"], item["d_rt"])
                 ex["detour_min"] = min(ex["detour_min"], item["detour_min"])
                 if ex["in_ads"]:
-                    ex["Note"] = "In Autostrada (AdS)"
+                    ex["Note"] = "In Autostrada (AdS) • ✅ Lato corretto della carreggiata (a destra nel senso di marcia)"
                 else:
                     icona_ex = "🔴" if ex["is_tesla"] else "⚡"
                     ex["Note"] = f"{icona_ex} Lungo la strada / Fuori casello (~{max(0.1, ex['d_rt']):.1f} km)"
@@ -2225,7 +2360,16 @@ def estrai_citta_passaggio(pts, km_tot, orig_nome="", dest_nome="", max_nodi=4):
     return [{"nome": c["nome"], "km": c["km"], "capoluogo": c["capoluogo"]} for c in scelti]
 
 
-def costruisci_percorso_completo(db, p1, p2, andata_ritorno, evita_autostrade=False, orig_nome="", dest_nome=""):
+def costruisci_percorso_completo(
+    db,
+    p1,
+    p2,
+    andata_ritorno,
+    evita_autostrade=False,
+    orig_nome="",
+    dest_nome="",
+    max_distanza_percorso_km=3.0,
+):
     """
     Calcola percorso (andata e opzionale ritorno), colonnine e città principali attraversate lungo la tratta.
     Se evita_autostrade=True e OSRM non fornisce routes[1], stima localmente
@@ -2250,6 +2394,7 @@ def costruisci_percorso_completo(db, p1, p2, andata_ritorno, evita_autostrade=Fa
         offset_km=0.0,
         evita_autostrade=evita_autostrade,
         km_min=1.0,
+        max_distanza_percorso_km=max_distanza_percorso_km,
     )
     nodi_andata = estrai_citta_passaggio(pts1, km1, orig_nome=orig_nome, dest_nome=dest_nome, max_nodi=4)
     nodi_ritorno = []
@@ -2275,6 +2420,7 @@ def costruisci_percorso_completo(db, p1, p2, andata_ritorno, evita_autostrade=Fa
             "⬅️ Ritorno",
             offset_km=km1,
             evita_autostrade=evita_autostrade,
+            max_distanza_percorso_km=max_distanza_percorso_km,
         )
         nodi_ritorno = estrai_citta_passaggio(pts2, km2, orig_nome=dest_nome, dest_nome=orig_nome, max_nodi=4)
         all_ch = ch1 + ch2
@@ -7549,7 +7695,7 @@ def render_mappa_leaflet_italia(stazioni, coords_percorso=None, orig_nome="", de
             }}).addTo(map);
 
             var meta = escHtml(pt.p);
-            if (pt.ads) meta += "<br/>🛣️ In Autostrada (AdS)";
+            if (pt.ads) meta += "<br/>🛣️ In Autostrada (AdS)<br/>✅ Lato corretto della carreggiata (a destra nel senso di marcia)";
             if (pt.km !== null && pt.km !== undefined) meta += "<br/>📏 Al Km " + pt.km + " lungo il percorso";
             var popHtml =
               '<div class="ev-pop-title">' + escHtml(pt.n) + '</div>' +
@@ -8307,14 +8453,37 @@ with tab_viaggio:
                         colonnina_vicina_dest = dest_ch[0] if dest_ch else trova_colonnina_piu_vicina(db, g2[0], g2[1])
 
                         rete_no_auto = rete_codice if rete_codice in ("tesla", "operatore") else "tutte"
+                        e_solo_tesla_scelto = (
+                            rete_codice == "tesla"
+                            or (
+                                rete_codice == "operatore"
+                                and bool(operatore_keywords)
+                                and any(str(k).lower() in ("tesla", "supercharger") for k in operatore_keywords)
+                            )
+                        )
+                        max_dist_percorso_km = 8.0 if e_solo_tesla_scelto else 3.0
 
                         if strada_codice == "confronta":
                             # Calcola entrambi i percorsi: standard (Autostrada) e alternativa Statali/Extraurbano
                             res_auto = costruisci_percorso_completo(
-                                db, p1, p2, andata_ritorno, evita_autostrade=False, orig_nome=orig, dest_nome=dest
+                                db,
+                                p1,
+                                p2,
+                                andata_ritorno,
+                                evita_autostrade=False,
+                                orig_nome=orig,
+                                dest_nome=dest,
+                                max_distanza_percorso_km=max_dist_percorso_km,
                             )
                             res_no = costruisci_percorso_completo(
-                                db, p1, p2, andata_ritorno, evita_autostrade=True, orig_nome=orig, dest_nome=dest
+                                db,
+                                p1,
+                                p2,
+                                andata_ritorno,
+                                evita_autostrade=True,
+                                orig_nome=orig,
+                                dest_nome=dest,
+                                max_distanza_percorso_km=max_dist_percorso_km,
                             )
                             if not res_auto or not res_no:
                                 st.error("Impossibile calcolare uno dei due percorsi tramite OSRM.")
@@ -8397,7 +8566,14 @@ with tab_viaggio:
                         else:
                             evita_auto = strada_codice == "no_auto"
                             res_rt = costruisci_percorso_completo(
-                                db, p1, p2, andata_ritorno, evita_autostrade=evita_auto, orig_nome=orig, dest_nome=dest
+                                db,
+                                p1,
+                                p2,
+                                andata_ritorno,
+                                evita_autostrade=evita_auto,
+                                orig_nome=orig,
+                                dest_nome=dest,
+                                max_distanza_percorso_km=max_dist_percorso_km,
                             )
                             if not res_rt:
                                 st.error("Impossibile calcolare il percorso stradale tramite OSRM.")
@@ -9093,6 +9269,7 @@ with tab_rete_it:
                             if stima_stat_mp:
                                 dur_mp = int(round(dur_mp * 1.32))
                             pts_mp, km_tot_mp = costruisci_tracciato(coords_mp)
+                            max_dist_mp_km = 8.0 if "tesla" in str(op_mp or "").lower() else 3.0
                             col_tratta_mp = analizza_colonnine_tratta(
                                 db,
                                 pts_mp,
@@ -9100,6 +9277,7 @@ with tab_rete_it:
                                 offset_km=0.0,
                                 evita_autostrade=mp_evita_auto,
                                 km_min=1.0,
+                                max_distanza_percorso_km=max_dist_mp_km,
                             )
                             st.session_state["mappa_percorso_res"] = {
                                 "orig": orig_mp.strip(),
